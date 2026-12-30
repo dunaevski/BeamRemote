@@ -26,3 +26,15 @@ precondition(!h.valid)
 precondition(CodeFormat.parse("0102 0304 0506 0708 090A 0B0C 0D0E 0F10")==Data((1...16).map { UInt8($0) }))
 precondition(CodeFormat.parse("1234")==nil)
 print("Миграция, комнаты, входы, настройки и формат кода проверены.")
+var custom=restored.selected
+custom.favorites=[Tile("Tv","com.example.tv")]
+custom.appOrder=["org.demo","com.example.tv"]
+let catalog=[Tile("Example","com.example.tv"),Tile("Demo","org.demo")]
+precondition(custom.orderedApps(catalog).map(\.name)==["Demo","Example","com.example"])
+precondition(restored.selected.appOrder==nil)
+let packageFrame:[UInt8]=[162,1,13,10,11,98,9]+Array("com.vk.tv".utf8)
+precondition(RemotePackage.decode(packageFrame[...])=="com.vk.tv")
+for index in packageFrame.indices {precondition(RemotePackage.decode(packageFrame.prefix(index))==nil)}
+let longLabel=[UInt8](repeating:98,count:120)
+let longFrame:[UInt8]=[162,1,136,1,10,133,1,18,120]+longLabel+[98,9]+Array("com.vk.tv".utf8)
+precondition(RemotePackage.decode(longFrame[...])=="com.vk.tv")

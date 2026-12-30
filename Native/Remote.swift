@@ -172,10 +172,10 @@ final class Stick {
         guard waiting && ip == host else { notify("Сначала начни сопряжение"); return }
         pairing?.sendSecret(value)
     }
-    func send(_ action:String,_ ip:String) -> Bool {
+    func send(_ action:String,_ ip:String,_ direction:Direction = .SHORT) -> Bool {
         guard ready,ip == host,let connection = remote else { return false }
         let keys:[String:UInt] = ["volumeup":24,"volumedown":25,"apps":284,"up":19,"down":20,"left":21,"right":22,"enter":23,"home":3,"back":4,"power":26,"menu":82,"play":85]
-        if let n = keys[action], let key = Key(rawValue:n) { connection.send(KeyPress(key)) }
+        if let n = keys[action], let key = Key(rawValue:n) { connection.send(KeyPress(key,direction)) }
         else if (action.hasPrefix("https://") || action.hasPrefix("market://details?id=")) && action.utf8.count < 120 { connection.send(DeepLink(action)) }
         else { return false }
         return true
@@ -204,11 +204,10 @@ final class TVUpdates {
             guard buffer.count >= end else { return }
             let frame = Array(buffer.prefix(end))
             buffer.removeFirst(end)
-            guard count == 1, length >= 2 else { continue }
-            if frame[1] == 162 && frame[2] == 1 {
-                var app = SecondConfigurationResponse()
-                if app.parse(frame), let name = app.runAppName { report(name,nil,nil) }
-            } else if frame[1] == 146 && frame[2] == 3,
+            guard length >= 2 else { continue }
+            if let name=RemotePackage.decode(frame.dropFirst(count)) {
+                report(name,nil,nil)
+            } else if count == 1, frame[1] == 146 && frame[2] == 3,
                       let vol = VolumeLevel(frame), let n = vol.volumeLevel,
                       let maxValue = vol.volumeMax, maxValue > 0, n <= maxValue {
                 report(nil,Int(n),Int(maxValue))

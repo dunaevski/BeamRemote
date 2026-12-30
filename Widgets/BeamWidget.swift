@@ -27,25 +27,27 @@ struct Dashboard:View {
             if family == .accessoryCircular {
                 Image(systemName:"av.remote.fill").font(.title2).accessibilityLabel(s.name)
             } else if family == .accessoryRectangular {
-                VStack(alignment:.leading){Label(s.name,systemImage:"av.remote.fill");Text(s.device).font(.caption)}
+                VStack(alignment:.leading){Label(s.name,systemImage:"av.remote.fill");Text(s.media ?? s.device).font(.caption).privacySensitive()}
             } else {
                 VStack(alignment:.leading,spacing:6){
-                    Label(s.name,systemImage:"av.remote.fill").font(.headline).lineLimit(1)
-                    Text(s.device).font(.subheadline).lineLimit(1)
+                    Text(s.device).font(.headline).lineLimit(1)
                     if let date=s.updated {
+                        Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
+                            .font(.subheadline).lineLimit(1).privacySensitive()
                         HStack{
-                            Text(s.status).lineLimit(1).privacySensitive()
-                            Spacer()
-                            Text(date,style:.relative)
+                            if family != .systemSmall {Text(s.name).lineLimit(1);Spacer()}
+                            Text(date,style:.relative).lineLimit(1)
                         }.font(.caption2).foregroundStyle(.secondary)
-                        if family != .systemSmall {
-                            HStack {
-                                quick("volumedown","minus","Тише")
-                                if s.canPlay {quick("play","playpause.fill","Пауза")}
-                                quick("volumeup","plus","Громче")
-                            }
-                        }
-                        if family == .systemLarge {
+                    } else {Text("Через Beam").font(.caption).foregroundStyle(.secondary)}
+                    if s.target != nil || Snapshot.rooms.isEmpty {
+                        HStack(spacing:4){
+                            quick("volumedown","minus","Тише")
+                            if s.canPlay || s.target==nil {
+                                quick("play",s.playing.map{$0 ? "pause.fill":"play.fill"} ?? "playpause.fill","Пауза или воспроизведение")
+                            } else {quick("home","house.fill","Домой")}
+                            quick("volumeup","plus","Громче")
+                        }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                        if family == .systemLarge && s.target != nil {
                             if !s.sources.isEmpty {
                                 HStack{
                                     ForEach(s.sources){t in Button(intent:BeamAction(s,"source",t.id)){Text(t.name).font(.caption).lineLimit(2)}}
@@ -58,7 +60,7 @@ struct Dashboard:View {
                                 }
                             }
                         }
-                    } else {Text("Коснитесь для запуска").font(.caption).foregroundStyle(.secondary)}
+                    } else {Text("Выберите комнату").font(.caption).foregroundStyle(.secondary)}
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
         }.widgetURL(s.url()).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
@@ -84,9 +86,19 @@ struct RemoteControl:ControlWidget {
         }.displayName("Пульт Beam")
     }
 }
+@available(iOSApplicationExtension 18.0, *)
+struct PlaybackControl:ControlWidget {
+    var body:some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind:"BeamPlayback"){
+            ControlWidgetButton(action:BeamAction(.empty,"play")){
+                Label("Пауза или воспроизведение",systemImage:"playpause.fill")
+            }
+        }.displayName("Воспроизведение Beam")
+    }
+}
 @main struct BeamWidgets:WidgetBundle {
     var body:some Widget {
         RemoteWidget()
-        if #available(iOSApplicationExtension 18.0, *) {RemoteControl()}
+        if #available(iOSApplicationExtension 18.0, *) {RemoteControl();PlaybackControl()}
     }
 }

@@ -11,6 +11,11 @@ struct BridgeReply:Decodable {
     var current:String?
 }
 enum BridgeClient {
+    private static let icons:URLSession = {
+        let config=URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost=2
+        return URLSession(configuration:config)
+    }()
     static func send(_ host:String,_ code:Data,_ cmd:String,_ pkg:String="")async throws->BridgeReply {
         guard validIP(host),code.count==16,let url=URL(string:"http://"+host+":8793/beam") else{throw URLError(.badURL)}
         let id=UUID().uuidString
@@ -21,7 +26,7 @@ enum BridgeClient {
         r.httpMethod="POST"
         r.setValue("application/octet-stream",forHTTPHeaderField:"Content-Type")
         r.httpBody=try AES.GCM.seal(data,using:key,authenticating:Data("BeamRequest".utf8)).combined
-        let (reply,_)=try await URLSession.shared.data(for:r)
+        let (reply,_)=try await (cmd=="icon" ? icons:URLSession.shared).data(for:r)
         let message=try AES.GCM.open(AES.GCM.SealedBox(combined:reply),using:key,authenticating:Data("BeamResponse".utf8))
         let item=try JSONDecoder().decode(BridgeReply.self,from:message)
         guard item.id==id else{throw URLError(.badServerResponse)}

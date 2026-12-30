@@ -5,6 +5,7 @@ import ItsytvCore
 struct SettingsScreen:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
+    @State private var library=false
     @State private var draft:Device?
     @State private var roomName=""
     @State private var newRoom=false
@@ -16,10 +17,19 @@ struct SettingsScreen:View {
     var body:some View {
         NavigationStack {
             List {
-                Section(home.d.name){
-                    Text(home.status)
-                    Button("Настроить устройство"){draft=home.d}
-                    Button("Подключить заново"){home.connect()}
+                Section("Подключение"){
+                    Button{draft=home.d}label:{
+                        HStack{
+                            SourceIcon(kind:home.d.kind)
+                            VStack(alignment:.leading,spacing:4){
+                                Text(home.d.name).font(.headline)
+                                Text(home.status).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain)
+                    Button{home.connect()}label:{Label("Подключить заново",systemImage:"arrow.clockwise")}
                     if home.d.kind == .apple {
                         ForEach(home.appleDevices){tv in
                             Button(tv.name){home.apple(tv)}
@@ -32,6 +42,10 @@ struct SettingsScreen:View {
                         Button("Отправить код"){home.pin(pin);pin=""}
                             .disabled(home.d.kind == .apple ? (pin.count != 4 || !pin.allSatisfy{$0.isNumber}):(pin.utf8.count != 6 || !pin.allSatisfy{$0.isHexDigit}))
                     }
+                }
+                Section("Персонализация"){
+                    NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
+                    Button{library=true}label:{Label("Приложения и избранное",systemImage:"square.grid.2x2.fill")}
                 }
                 ForEach(home.house.rooms){r in
                     Section {
@@ -62,16 +76,19 @@ struct SettingsScreen:View {
                         }
                     }
                 }
-                Button("Добавить комнату"){roomName="";rename=nil;newRoom=true}
+                Button{roomName="";rename=nil;newRoom=true}label:{Label("Добавить комнату",systemImage:"plus.circle.fill")}
                 Section {
-                    NavigationLink("Вид пульта и избранное"){LayoutEditor(home:home)}
-                    NavigationLink("Резервная копия"){BackupScreen(home:home)}
-                } footer:{
-                    Text(Snapshot.shared==nil ? "Виджеты с данными комнат требуют App Groups. Доступен запуск последнего пульта при наличии расширения.":"Виджеты показывают последнее известное состояние комнаты.")
+                    LabeledContent("Данные виджета",value:Snapshot.shared==nil ? "Нет доступа":"Доступны")
+                } header:{Text("Виджеты")} footer:{
+                    Text(Snapshot.shared==nil ? "Команды открывают последний пульт. Для названий и комнат в GBox сохраните расширение и общую App Group в обоих профилях.":"Beam сохраняет состояние при подключении. Виджет показывает давность данных и открывает Beam для выполнения команд.")
+                }
+                Section {
+                    NavigationLink{BackupScreen(home:home)}label:{Label("Резервная копия",systemImage:"externaldrive.fill")}
                 }
             }
-            .navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
-            .toolbar{Button("Готово"){dismiss()}}
+            .navigationTitle("Настройки")
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+            .sheet(isPresented:$library){Library(home:home)}
             .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
             .sheet(isPresented:$newRoom){
                 NavigationStack{
@@ -199,11 +216,11 @@ struct LayoutEditor:View {
     var body:some View {
         List {
             Section(home.d.name){
-                ForEach(home.d.sections,id:\.self){s in
+                ForEach(home.d.sections.filter{$0 != "Входы"},id:\.self){s in
                     Toggle(s,isOn:Binding(get:{!home.d.disabled.contains(s)},set:{show in
                         home.edit{d in if show{d.disabled.remove(s)}else{d.disabled.insert(s)}}
                     }))
-                }.onMove{a,b in home.edit{$0.sections.move(fromOffsets:a,toOffset:b)}}
+                }.onMove{a,b in home.edit{$0.sections.removeAll{$0=="Входы"};$0.sections.move(fromOffsets:a,toOffset:b)}}
             }
             Section("Кнопки"){
                 ForEach(home.d.buttons){button in

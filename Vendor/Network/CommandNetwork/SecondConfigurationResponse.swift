@@ -108,3 +108,52 @@ struct SecondConfigurationResponse {
         return String(data: Data(appNameArray), encoding: .utf8)
     }
 }
+
+// Android TV Remote v2: RemoteMessage.ime_key_inject -> app_info -> app_package.
+// Decode lengths before walking the message so a label containing byte 0x62
+// cannot be mistaken for the package field.
+enum RemotePackage {
+    static func decode(_ payload:ArraySlice<UInt8>)->String? {
+        var message=payload
+        for field in [20,1,12] {
+            guard let nested=bytes(field,in:message) else{return nil}
+            message=nested
+        }
+        guard (1...255).contains(message.count) else{return nil}
+        return String(bytes:message,encoding:.utf8)
+    }
+    private static func bytes(_ field:Int,in message:ArraySlice<UInt8>)->ArraySlice<UInt8>? {
+        var rest=message
+        func number()->Int? {
+            var n=0
+            for i in 0..<5 {
+                guard let b=rest.popFirst() else{return nil}
+                n |= Int(b & 127) << (7*i)
+                if b<128 {return n}
+            }
+            return nil
+        }
+        while let tag=number() {
+            let count:Int
+            switch tag & 7 {
+            case 0:
+                for i in 0..<10 {
+                    guard let b=rest.popFirst() else{return nil}
+                    if b<128 {break}
+                    if i==9 {return nil}
+                }
+                continue
+            case 1:count=8
+            case 2:
+                guard let length=number(),length<=rest.count else{return nil}
+                if tag >> 3 == field {return rest.prefix(length)}
+                count=length
+            case 5:count=4
+            default:return nil
+            }
+            guard count<=rest.count else{return nil}
+            rest=rest.dropFirst(count)
+        }
+        return nil
+    }
+}

@@ -38,6 +38,14 @@ struct Device:Identifiable,Codable,Hashable {
     var service = ""
     var appleID = ""
     var favorites:[Tile] = []
+    var appOrder:[String]?
+    func orderedApps(_ catalog:[Tile])->[Tile] {
+        var byID=[String:Tile]()
+        for tile in recent + favorites + catalog { byID[tile.id]=tile }
+        var ids=Set<String>()
+        let order=(appOrder ?? []) + (favorites + catalog + recent).map(\.id)
+        return order.compactMap{ids.insert($0).inserted ? byID[$0]:nil}
+    }
     var recent:[Tile] = []
     var hidden:Set<String> = []
     var sections = ["Кнопки","Громкость","Входы","Приложения"]
@@ -106,7 +114,9 @@ struct Snapshot:Codable {
     var sources:[Tile]
     var canPlay:Bool
     var target:UUID?
-    static let empty=Snapshot(id:UUID(),name:"Beam",device:"Открыть пульт",status:"",favorites:[],sources:[],canPlay:false)
+    var media:String?
+    var playing:Bool?
+    static let empty=Snapshot(id:UUID(),name:"Beam",device:"Последний пульт",status:"",favorites:[],sources:[],canPlay:false)
     static var shared:UserDefaults? {
         #if os(iOS) || os(macOS)
         guard let group=Bundle.main.object(forInfoDictionaryKey:"BeamGroup") as? String,!group.isEmpty,

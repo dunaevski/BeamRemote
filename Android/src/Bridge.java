@@ -142,7 +142,13 @@ public final class Bridge extends Service {
             else if(cmd.equals("icon")){
                 Drawable icon=apps.get(pkg).loadIcon(pm);
                 Bitmap bitmap=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888);
-                icon.setBounds(0,0,96,96);icon.draw(new Canvas(bitmap));
+                int w=icon.getIntrinsicWidth(),h=icon.getIntrinsicHeight();
+                if(w<=0 || h<=0){w=96;h=96;}
+                float scale=96f/Math.max(w,h);
+                int width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
+                int left=(96-width)/2,top=(96-height)/2;
+                icon.setBounds(left,top,left+width,top+height);
+                icon.draw(new Canvas(bitmap));
                 ByteArrayOutputStream data=new ByteArrayOutputStream();
                 bitmap.compress(Bitmap.CompressFormat.PNG,100,data);
                 r.put("icon",Base64.encodeToString(data.toByteArray(),Base64.NO_WRAP));

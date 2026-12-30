@@ -8,6 +8,9 @@ import ItsytvCore
     @Published var status="Настройте подключение"
     @Published var volume=""
     @Published var apps=[Tile]()
+    @Published var media:String?
+    private var playing:Bool?
+    private var activePackage:String?
     @Published var current=""
     @Published var nearby=[String:String]()
     @Published var ready=false
@@ -31,8 +34,29 @@ import ItsytvCore
         return room.devices.filter{$0.receiver==receiver && $0.input>0}.sorted{$0.input<$1.input}
     }
     var tiles:[Tile] {
-        var seen=Set<String>()
-        return (d.favorites + apps + d.recent).filter{seen.insert($0.id).inserted}
+        let sorted=d.orderedApps(apps)
+        guard d.kind == .stick else{return sorted}
+        let live=Set(apps.map(\.id))
+        return sorted.filter{Shortcut.validPackage($0.id) || $0.id.hasPrefix("https://")}.map{tile in
+            live.contains(tile.id) ? tile:Tile(Shortcut.observed(tile.id).name,tile.id)
+        }
+    }
+    func reorder(_ offsets:IndexSet,_ position:Int){
+        var ids=tiles.map(\.id)
+        ids.move(fromOffsets:offsets,toOffset:position)
+        edit{$0.appOrder=ids}
+    }
+    var projector:Device? {
+        room.devices.first{$0.kind == .projector && ($0.id==d.id || $0.id==d.receiver)}
+    }
+    func returnToProjector(){
+        guard let p=projector,validIP(p.host) else{warning="Проверьте адрес проектора";return}
+        let token=epoch
+        Xiaomi.shared.request(p.host,"home",false){info,_ in
+            guard token==self.epoch else{return}
+            if info=="Проектор · запрос отправлен"{self.select(p.id)}
+            else{self.warning=info}
+        }
     }
     var visible:[Tile] {tiles.filter{!d.hidden.contains($0.id)}}
     private init(){
@@ -65,8 +89,8 @@ import ItsytvCore
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
-                s.updated=Date()
-            } else if let old=widgetData[r.id],old.target==device.id {s.status=old.status;s.updated=old.updated}
+                s.updated=Date();s.media=online ? media:nil;s.playing=online ? playing:nil
+            } else if let old=widgetData[r.id],old.target==device.id {s.status=old.status;s.updated=old.updated;s.media=old.media;s.playing=old.playing}
             widgetData[r.id]=s
             return s
         }
@@ -75,12 +99,13 @@ import ItsytvCore
         WidgetCenter.shared.reloadAllTimelines()
     }
     func select(_ id:UUID){
-        house.select(id);connect()
+        endHold();house.select(id);connect()
     }
     func edit(_ op:(inout Device)->Void) {
         let id=d.id;house.edit(id,op)
     }
     func disconnect(){
+        endHold()
         epoch += 1; timer?.cancel();timer=nil;commandQueue?.cancel();commandQueue=nil
         Stick.shared.stop();tv.disconnect();tv.stopScanning();finder.stop()
         applePairing=false;ready=false;loading=false
@@ -88,7 +113,7 @@ import ItsytvCore
     func connect(pair:Bool=false){
         disconnect()
         let token=epoch, device=d
-        apps=[];volume="";current="";appleDevices=[];nearby=[:]
+        media=nil;playing=nil;activePackage=nil;apps=[];volume="";current="";appleDevices=[];nearby=[:]
         status="Подключение…"
         finder.start()
         snapshot()
@@ -105,7 +130,8 @@ import ItsytvCore
             Stick.shared.onState = { [weak self] host,pkg,n,maxLevel in
                 guard let self,token==self.epoch,host==self.d.host else{return}
                 if let n,let maxLevel {self.volume="\(n)/\(maxLevel)"}
-                if let pkg,!pkg.isEmpty {
+                if let pkg,Shortcut.validPackage(pkg) {
+                    self.activePackage=pkg
                     let item=self.apps.first{$0.id==pkg} ?? Tile(Shortcut.observed(pkg).name,pkg)
                     self.current=item.name
                     if self.d.recent.first?.id != pkg {
@@ -147,13 +173,16 @@ import ItsytvCore
                         self.status="Подключено"
                         let list=self.tv.installedApps.map{Tile($0.name,$0.bundleID)}
                         if self.apps != list {self.apps=list}
+                        let now=self.tv.mrpManager.nowPlaying
+                        self.media=now?.title.flatMap{$0.isEmpty ? nil:$0}
+                        self.playing=now.map{$0.playbackRate > 0}
                         let active=self.tv.mrpManager.activeAppBundleID
                         self.current=list.first{$0.id==active}?.name ?? active ?? ""
                     }
                 } else if self.d.kind == .ya && self.ready {self.helper("status")}
                 if self.d.kind == .apple {
                     let last=self.widgetData[self.room.id]
-                    if last?.status != (self.current.isEmpty ? self.status:self.current) || (last?.updated?.timeIntervalSinceNow ?? -90) < -60 {
+                    if Snapshot.shared != nil && self.ready && (last?.media != self.media || last?.playing != self.playing || last?.status != (self.current.isEmpty ? self.status:self.current) || (last?.updated?.timeIntervalSinceNow ?? -90) < -60) {
                         self.snapshot(self.ready)
                     }
                 }
@@ -209,6 +238,7 @@ import ItsytvCore
                 let response=try await BridgeClient.send(device.host,code,cmd,pkg)
                 guard token==epoch else{return}
                 if let list=response.apps {apps=list.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}}
+                if device.kind == .stick,let activePackage,let item=apps.first(where:{$0.id==activePackage}) {current=item.name}
                 if device.kind == .ya {
                     status="Подключено";ready=true
                     if let n=response.volume,let max=response.maximum{volume="\(n)/\(max)"}
@@ -223,6 +253,46 @@ import ItsytvCore
             }
         }
     }
+    private let buttons:[String:CompanionButton]=["up":.up,"down":.down,"left":.left,"right":.right,"enter":.select,"menu":.menu,"back":.menu,"home":.home,"play":.playPause,"power":.sleep,"wake":.wake,"volumeup":.volumeUp,"volumedown":.volumeDown]
+    private var held:(id:UUID,key:String)?
+    private var repeatPending=false
+    private var repeating:Task<Void,Never>?
+    func beginHold(_ key:String,id:UUID){
+        guard ready else{return}
+        endHold()
+        switch d.kind {
+        case .apple:
+            guard let button=buttons[key] else{return}
+            tv.pressDown(button)
+        case .stick:
+            guard Stick.shared.send(key,d.host,.START_LONG) else{return}
+        case .projector:
+            guard ["up","down","left","right","volumeup","volumedown"].contains(key) else{press(key);return}
+            repeating=Task {
+                while !Task.isCancelled {
+                    if !repeatPending {
+                        repeatPending=true
+                        Xiaomi.shared.request(d.host,key,false){info,_ in
+                            self.repeatPending=false
+                            guard self.held?.id==id else{return}
+                            if info != "Проектор · запрос отправлен" {self.endHold(id);self.warning=info}
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds:220_000_000)
+                }
+            }
+        default:press(key);return
+        }
+        held=(id,key)
+    }
+    func endHold(_ id:UUID?=nil){
+        guard let held,id==nil || held.id==id else{return}
+        self.held=nil
+        repeating?.cancel();repeating=nil
+        if d.kind == .projector && held.key.hasPrefix("volume"){readVolume()}
+        if d.kind == .apple,let button=buttons[held.key]{tv.release(button)}
+        if d.kind == .stick{_ = Stick.shared.send(held.key,d.host,.END_LONG)}
+    }
     func press(_ cmd:String){
         if cmd.hasPrefix("https://") || cmd.hasPrefix("market://") {
             guard d.kind == .stick else{return}
@@ -233,7 +303,7 @@ import ItsytvCore
         case .stick:
             if !Stick.shared.send(cmd,d.host){status="Подключите стик";ready=false}
         case .apple:
-            let buttons:[String:CompanionButton]=["up":.up,"down":.down,"left":.left,"right":.right,"enter":.select,"menu":.menu,"back":.menu,"home":.home,"play":.playPause,"power":.sleep,"wake":.wake,"volumeup":.volumeUp,"volumedown":.volumeDown]
+
             if ready,let button=buttons[cmd]{tv.pressButton(button)}else{status="Подключите Apple TV"}
         case .console:break
         }

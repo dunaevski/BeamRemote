@@ -24,6 +24,16 @@ final class Xiaomi: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                     newRequest request:URLRequest, completionHandler:@escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+    func volume(_ host:String, done:@escaping (Int?) -> Void) {
+        guard validIP(host),let url = URL(string:"http://\(host):6095/controller?action=getvolume") else { return }
+        client.dataTask(with:url) { data,_,_ in
+            let obj = (try? JSONSerialization.jsonObject(with:data ?? Data())) as? [String:Any]
+            let values = obj?["data"] as? [String:Any] ?? obj
+            let number = values?["volume"] ?? values?["Volume"] ?? obj?["data"]
+            let value = (number as? Int) ?? Int(number as? String ?? "")
+            DispatchQueue.main.async { done(value.flatMap { (0...100).contains($0) ? $0 : nil }) }
+        }.resume()
+    }
     func request(_ host:String,_ key:String,_ launch:Bool, done:@escaping (String,[Shortcut]?) -> Void) {
         let query:String
         if launch {
@@ -78,6 +88,8 @@ final class Stick {
     private var generation = 0
     private var notify: (String)->Void = { _ in }
 
+    var onState: ((String,String?,Int?,Int?) -> Void)?
+    func connected(_ ip:String) -> Bool { ready && ip == host }
     func start(_ ip:String,_ pair:Bool,_ update:@escaping (String)->Void) {
         guard validIP(ip) else { return }
         generation += 1
@@ -103,11 +115,22 @@ final class Stick {
         }
         let connection = RemoteManager(tls,CommandNetwork.DeviceInfo("Beam","iPhone","1.0","Beam","235"))
         remote = connection
+        let stream = TVUpdates()
+        connection.receiveData = { [weak self] data,_ in
+            guard let bytes = data else { return }
+            stream.append(bytes) { package, level, maximum in
+                DispatchQueue.main.async {
+                    guard let self = self, self.generation == attempt else { return }
+                    self.onState?(ip,package,level,maximum)
+                }
+            }
+        }
         connection.stateChanged = { [weak self] state in
             DispatchQueue.main.async {
                 guard let self = self, self.generation == attempt else { return }
                 switch state {
-                case .paired:
+                case .paired(let package):
+                    self.onState?(ip,package,nil,nil)
                     self.ready = true
                     update("TV Stick · подключён")
                 case .error:
@@ -147,10 +170,45 @@ final class Stick {
     }
     func send(_ action:String,_ ip:String) -> Bool {
         guard ready,ip == host,let connection = remote else { return false }
-        let keys:[String:UInt] = ["up":19,"down":20,"left":21,"right":22,"enter":23,"home":3,"back":4,"power":26,"menu":82,"play":85]
+        let keys:[String:UInt] = ["volumeup":24,"volumedown":25,"apps":284,"up":19,"down":20,"left":21,"right":22,"enter":23,"home":3,"back":4,"power":26,"menu":82,"play":85]
         if let n = keys[action], let key = Key(rawValue:n) { connection.send(KeyPress(key)) }
-        else if action.hasPrefix("https://") && action.utf8.count < 120 { connection.send(DeepLink(action)) }
+        else if (action.hasPrefix("https://") || action.hasPrefix("market://details?id=")) && action.utf8.count < 120 { connection.send(DeepLink(action)) }
         else { return false }
         return true
+    }
+}
+
+// Android TV Remote v2 sends length-prefixed messages. A TCP read can
+// include multiple frames or only the first bytes of a message.
+final class TVUpdates {
+    private var buffer = [UInt8]()
+    func append(_ bytes:Data, report:(String?,Int?,Int?)->Void) {
+        buffer.append(contentsOf:bytes)
+        while !buffer.isEmpty {
+            var length = 0, count = 0
+            for b in buffer.prefix(4) {
+                length |= Int(b & 127) << (count*7)
+                count += 1
+                if b < 128 { break }
+            }
+            if buffer[count-1] >= 128 {
+                if count == 4 { buffer.removeAll() }
+                return
+            }
+            guard length <= 65536 else { buffer.removeAll(); return }
+            let end = count + length
+            guard buffer.count >= end else { return }
+            let frame = Array(buffer.prefix(end))
+            buffer.removeFirst(end)
+            guard count == 1, length >= 2 else { continue }
+            if frame[1] == 162 && frame[2] == 1 {
+                var app = SecondConfigurationResponse()
+                if app.parse(frame), let name = app.runAppName { report(name,nil,nil) }
+            } else if frame[1] == 146 && frame[2] == 3,
+                      let vol = VolumeLevel(frame), let n = vol.volumeLevel,
+                      let maxValue = vol.volumeMax, maxValue > 0, n <= maxValue {
+                report(nil,Int(n),Int(maxValue))
+            }
+        }
     }
 }

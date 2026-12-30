@@ -1,0 +1,17 @@
+name: Beam IPA
+on: [workflow_dispatch, push]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash build.sh
+      - run: openssl smime -encrypt -binary -aes256 -in Beam.ipa -outform DER -out Beam.ipa.enc delivery.crt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Beam-unsigned
+          path: Beam.ipa.enc
+          retention-days: 2
+          if-no-files-found: error

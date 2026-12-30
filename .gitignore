@@ -1,0 +1,5 @@
+client.p12
+client.der
+*.ipa
+xcuserdata/
+build/

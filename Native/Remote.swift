@@ -236,7 +236,7 @@ enum ProjectorKey {
             }
         }
         do {
-            let count:UInt32=hold ? 9:1
+            let count:UInt32=hold ? 13:1
             for n in 1...count {
                 try await sendEvent(n)
                 if hold {try await Task.sleep(nanoseconds:100_000_000)}

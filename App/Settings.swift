@@ -2,28 +2,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ItsytvCore
 
-struct SettingsScreen:View {
+struct RemoteSettings:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
-    @State private var library=false
     @State private var draft:Device?
-    @State private var roomName=""
-    @State private var newRoom=false
-    @State private var rename:UUID?
-    @State private var firstKind=Kind.ya
-    @State private var pin=""
     @State private var pairing=false
-    @State private var removeRoom:UUID?
-    @State private var confirmRemove=false
+    @State private var pin=""
+    @State private var library=false
     var body:some View {
         NavigationStack {
             List {
-                Section("Текущий пульт"){
+                Section("Подключение"){
                     Button{draft=home.d}label:{
                         HStack{
                             SourceIcon(kind:home.d.kind)
                             VStack(alignment:.leading,spacing:4){
-                                Text(home.d.name).font(.headline)
+                                Text("Параметры устройства").font(.headline)
                                 Text(home.room.name+" · "+(home.d.host.isEmpty ? "Настроить":home.d.host))
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
@@ -39,9 +33,6 @@ struct SettingsScreen:View {
                             .buttonStyle(.borderless).accessibilityLabel("Подключить заново")
                     }
                     if home.d.kind == .stick {
-                        Button{draft=home.d}label:{
-                            Label(home.d.usesADB ? "ADB · порт "+String(home.d.adbPort ?? 5555):"Подключить приложения по ADB",systemImage:"network")
-                        }
                         if home.d.usesADB {
                             Text(home.adbStatus).font(.footnote)
                             Button("Обновить список по ADB"){home.reload()}.disabled(home.loading)
@@ -62,8 +53,31 @@ struct SettingsScreen:View {
                 }
                 Section("Персонализация"){
                     NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
-                    Button{library=true}label:{Label("Приложения и избранное",systemImage:"square.grid.2x2.fill")}
+                    Button{library=true}label:{Label("Приложения и порядок",systemImage:"square.grid.2x2.fill")}
                 }
+            }
+            .navigationTitle(home.d.name)
+            .onChange(of:home.d.id){_,_ in pairing=false;pin=""}
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+            .sheet(isPresented:$library){Library(home:home)}
+            .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
+        }
+    }
+}
+
+struct SettingsScreen:View {
+    @ObservedObject var home:Home
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft:Device?
+    @State private var roomName=""
+    @State private var newRoom=false
+    @State private var rename:UUID?
+    @State private var firstKind=Kind.ya
+    @State private var removeRoom:UUID?
+    @State private var confirmRemove=false
+    var body:some View {
+        NavigationStack {
+            List {
                 Section("Дом"){
                     NavigationLink{roomList}label:{
                         Label("Комнаты и устройства",systemImage:"house.fill")
@@ -81,10 +95,8 @@ struct SettingsScreen:View {
                     Text(Bundle.main.bundleIdentifier ?? "").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            .onChange(of:home.d.id){_,_ in pairing=false;pin=""}
-            .navigationTitle("Настройки")
+            .navigationTitle("Общие настройки")
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
-            .sheet(isPresented:$library){Library(home:home)}
             .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
             .sheet(isPresented:$newRoom){
                 NavigationStack{
@@ -123,13 +135,16 @@ struct SettingsScreen:View {
                 ForEach(home.house.rooms){r in
                     Section {
                         ForEach(r.devices){item in
-                            HStack{
-                                Button {if item.kind == .console{draft=item}else{home.select(item.id);pin=""}}label:{
+                            Button {
+                                if item.kind == .console {draft=item}
+                                else {home.select(item.id);dismiss()}
+                            }label:{
+                                HStack{
                                     Label(item.name,systemImage:item.kind.symbol).foregroundStyle(Color.primary)
-                                    if item.id==home.d.id {Image(systemName:"checkmark")}
-                                }.buttonStyle(.borderless)
-                                Spacer()
-                                Button {draft=item}label:{Image(systemName:"info.circle").frame(width:44,height:44)}.buttonStyle(.borderless).accessibilityLabel("Изменить "+item.name)
+                                    Spacer()
+                                    if item.kind == .console {Image(systemName:"chevron.right")}
+                                    else if item.id==home.d.id {Image(systemName:"checkmark")}
+                                }.contentShape(Rectangle())
                             }
                         }
                         if r.id==home.room.id {
@@ -188,16 +203,21 @@ struct DeviceEditor:View {
                             get:{value.projectorADB},
                             set:{on in value.adbPort=on ? 5555:nil;port=on ? "5555":""}))
                         if value.projectorADB {
-                            Toggle("Обложки с проектора",isOn:Binding(
+                            Picker("HDMI 3 сначала через",selection:Binding(
+                                get:{value.preferProjectivyHDMI3 ?? false},set:{value.preferProjectivyHDMI3=$0})){
+                                Text("Xiaomi").tag(false)
+                                Text("Projectivy").tag(true)
+                            }
+                            Toggle("Иконки с проектора",isOn:Binding(
                                 get:{value.adbIcons==true},set:{value.adbIcons=$0}))
-                            Text("Для чтения обложек Beam временно запускает BeamCatalog через ADB без установки APK.").font(.footnote).foregroundStyle(.secondary)
+                            Text("Для чтения иконок Beam временно запускает BeamCatalog через ADB без установки APK.").font(.footnote).foregroundStyle(.secondary)
                             HStack{
                                 Text("Порт")
                                 TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
                             }
                         }
                     } header:{Text("Недавние, быстрое меню и HDMI 3")} footer:{
-                        Text("Включите сетевую отладку только в доверенной сети и подтвердите ключ на проекторе при первой команде. Нужен классический ADB. При ошибке HDMI 3 Beam попробует ярлык Projectivy.")
+                        Text("Включите сетевую отладку только в доверенной сети и подтвердите ключ на проекторе при первой команде. Нужен классический ADB. Если выбранный способ отклонён, Beam попробует второй.")
                     }.onAppear{if port.isEmpty,let n=value.adbPort {port=String(n)}}
                 }
                 if value.kind == .stick {
@@ -209,9 +229,9 @@ struct DeviceEditor:View {
                                 port=on ? "5555":""
                             }))
                         if value.usesADB {
-                            Toggle("Названия и обложки со стика",isOn:Binding(
+                            Toggle("Названия и иконки со стика",isOn:Binding(
                                 get:{value.adbIcons==true},set:{value.adbIcons=$0}))
-                            Text("Для чтения обложек Beam временно запускает BeamCatalog через ADB без установки APK. После завершения файл удаляется.").font(.footnote).foregroundStyle(.secondary)
+                            Text("Для чтения иконок Beam временно запускает BeamCatalog через ADB без установки APK. После завершения файл удаляется.").font(.footnote).foregroundStyle(.secondary)
                             HStack{
                                 Text("Порт")
                                 TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)

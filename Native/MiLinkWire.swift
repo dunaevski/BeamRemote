@@ -11,7 +11,7 @@ enum MiLinkWire {
         bytes.append(4);put(UInt16(65))
         bytes.append(1);put(sequence);put(UInt16(58))
         field(1,0);field(2,up ? 1:0);field(3,key);field(4,0)
-        field(5,up ? 0:repeats);field(6,!up && repeats==1 ? 128:0)
+        field(5,up ? 0:repeats);field(6,!up && repeats==5 ? 128:0)
         bytes.append(7);put(UInt64(0));bytes.append(8);put(UInt64(0))
         field(10,UInt32.max);field(11,257)
         return bytes

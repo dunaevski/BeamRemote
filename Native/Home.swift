@@ -85,7 +85,12 @@ import ItsytvCore
             else{self.warning=info}
         }
     }
-    var visible:[Tile] {d.remoteTiles(tiles)}
+    func widgetShortcut(_ deviceID:UUID,_ id:String)->Tile? {
+        guard d.id==deviceID else{return nil}
+        if let item=tiles.first(where:{$0.id==id}) {return item}
+        guard let last=widgetData[room.id],last.target==deviceID else{return nil}
+        return last.shortcuts?.first{$0.id==id}
+    }
     private init(){
         let cached=UserDefaults.standard.data(forKey:"house2") ?? (try? Vault.read("house2"))
         if let cached,let h=try? JSONDecoder().decode(House.self,from:cached),h.valid {house=h}
@@ -112,7 +117,12 @@ import ItsytvCore
         guard let prefs=Snapshot.shared else{return}
         let list=house.rooms.compactMap { r -> Snapshot? in
             guard let device=r.active else{return nil}
-            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",favorites:device.orderedFavorites,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
+            let previous=widgetData[r.id]
+            var shortcuts=previous?.target==device.id ? previous?.shortcuts:nil
+            if device.id==d.id && (!apps.isEmpty || !d.recent.isEmpty) {
+                shortcuts=tiles.prefix(4).map{Tile($0.name,$0.id)}
+            }
+            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
@@ -207,7 +217,7 @@ import ItsytvCore
                             self.tv.pressButton(.wake)
                         }
                         let list=self.tv.installedApps.map{Tile($0.name,$0.bundleID)}
-                        if self.apps != list {self.apps=list}
+                        if self.apps != list {self.apps=list;self.snapshot(true)}
                         let now=self.tv.mrpManager.nowPlaying
                         self.media=now?.title.flatMap{$0.isEmpty ? nil:$0}
                         self.playing=now.map{$0.playbackRate > 0}
@@ -258,7 +268,7 @@ import ItsytvCore
     private func projectorCovers(){
         guard d.projectorADB,d.adbIcons==true,let client=try? StickADB(d) else{return}
         adb?.cancel();adb=client
-        adbStatus="Загрузка обложек · подтвердите ADB на проекторе"
+        adbStatus="Загрузка иконок · подтвердите ADB на проекторе"
         Task {
             defer {if adb===client {adb=nil}}
             do {
@@ -266,7 +276,7 @@ import ItsytvCore
                 guard adb===client else{return}
                 appImages=result.icons
                 artRevision=UUID().uuidString
-                adbStatus="Обложек и значков с проектора — "+String(appImages.count)
+                adbStatus="Иконок с проектора — "+String(appImages.count)
             } catch {
                 if adb===client {adbStatus=error.localizedDescription}
             }
@@ -285,30 +295,34 @@ import ItsytvCore
         projectorClient?.cancel();projectorClient=nil
         sourceNotice=""
         guard validIP(p.host) else{sourceNotice="Проверьте IP проектора";return}
-        Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){info,_ in
-            Task { @MainActor in
-                guard self.switching==request else{return}
-                guard info != "Проектор · запрос отправлен" else{return}
-                if item.kind == .apple {
-                    if self.ready {self.tv.pressButton(.wake)}
-                    else {self.wakeAfterSwitch=item.id}
-                }
-                if item.input==3 && p.projectorADB {
-                    self.sourceNotice="HDMI 3 · подтвердите ADB на проекторе, если появится запрос"
-                    let ok=await self.adbProjector(p,.hdmi3)
-                    guard self.switching==request else{return}
-                    self.sourceNotice=""
-                    if ok {return}
-                }
-                if item.input==3 {
-                    let ok=await ProjectorKey.send(245,host:p.host,hold:false)
-                    guard self.switching==request,!ok else{return}
-                }
-                self.sourceNotice="HDMI "+String(item.input)+" · "+info+". Если вход не сменился, выберите его на проекторе."
+        if item.kind == .apple {
+            if ready {tv.pressButton(.wake)}
+            else {wakeAfterSwitch=item.id}
+        }
+        Task {
+            guard switching==request else{return}
+            if item.input==3 && p.projectorADB {
+                sourceNotice="HDMI 3 · переключение через ADB"
+                let ok=await adbProjector(p,.hdmi3)
+                guard switching==request else{return}
+                sourceNotice=""
+                if ok {return}
             }
+            let info:String=await withCheckedContinuation{continuation in
+                Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){response,_ in
+                    continuation.resume(returning:response)
+                }
+            }
+            guard switching==request,info != "Проектор · запрос отправлен" else{return}
+            if item.input==3 {
+                let ok=await ProjectorKey.send(245,host:p.host,hold:false)
+                guard switching==request,!ok else{return}
+                sourceNotice=p.projectorADB ? "HDMI 3 · "+info+". Проверьте ADB на проекторе и способ переключения." :
+                    "HDMI 3 · "+info+". Для прямого переключения включите ADB в параметрах проектора."
+            } else {sourceNotice="HDMI "+String(item.input)+" · "+info}
         }
     }
-    private func adbProjector(_ device:Device,_ command:StickADB.ProjectorCommand) async -> Bool {
+    private func adbProjector(_ device:Device,_ command:ProjectorCommand) async -> Bool {
         guard device.projectorADB,let client=try? StickADB(device) else{return false}
         projectorClient?.cancel();projectorClient=client
         defer {if projectorClient===client {projectorClient=nil}}
@@ -359,8 +373,8 @@ import ItsytvCore
                 sourceNotice=""
                 if ok {return}
             }
-            // APP_SWITCH requests Android's running tasks, not the launcher.
-            let ok=await ProjectorKey.send(key=="home" ? 187:82,host:device.host,hold:key=="menu")
+            // Match the physical remote. Xiaomi handles held HOME separately from APP_SWITCH.
+            let ok=await ProjectorKey.send(key=="home" ? 3:82,host:device.host,hold:true)
             guard epoch==token,!ok else{return}
             sourceNotice=device.projectorADB ? "Нет ответа от ADB и MiLink. Проверьте отладку и порт проектора.":"MiLink не ответил. В настройках проектора можно подключить ADB."
         }
@@ -463,10 +477,11 @@ import ItsytvCore
                     }
                 }
                 guard epoch==token,adb===client else{return}
+                snapshot(ready)
                 adbStatus="ADB · приложений — "+String(apps.count)
                 if device.adbIcons==true {
-                    adbStatus += appImages.isEmpty ? " · обложки недоступны":" · изображений — "+String(appImages.count)
-                } else {adbStatus += " · обложки выключены"}
+                    adbStatus += appImages.isEmpty ? " · иконки недоступны":" · изображений — "+String(appImages.count)
+                } else {adbStatus += " · иконки выключены"}
             } catch {
                 guard epoch==token,adb===client else{return}
                 if device.adbIcons==true && !plain && package==nil {

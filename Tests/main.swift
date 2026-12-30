@@ -12,10 +12,10 @@ let stick=h.selected
 let tv=h.rooms[1].devices[0]
 precondition(tv.kind == .ya && tv.receiver==nil && tv.input==0)
 h.select(tv.id)
-h.edit(tv.id){$0.name="Спальня";$0.favorites=[Tile("Мой плеер","com.player")]}
+h.edit(tv.id){$0.name="Спальня";$0.appOrder=["com.player"]}
 precondition(h.selected.name=="Спальня" && h.rooms[0].active==stick)
 h.select(stick.id)
-precondition(h.selected.host=="192.168.10.12" && h.selected.favorites.isEmpty)
+precondition(h.selected.host=="192.168.10.12" && h.selected.appOrder==nil)
 let encoded=try JSONEncoder().encode(h)
 let restored=try JSONDecoder().decode(House.self,from:encoded)
 precondition(restored.valid && restored.rooms==h.rooms)
@@ -27,7 +27,6 @@ precondition(CodeFormat.parse("0102 0304 0506 0708 090A 0B0C 0D0E 0F10")==Data((
 precondition(CodeFormat.parse("1234")==nil)
 print("Миграция, комнаты, входы, настройки и формат кода проверены.")
 var custom=restored.selected
-custom.favorites=[Tile("Tv","com.example.tv")]
 custom.appOrder=["org.demo","com.example.tv"]
 let catalog=[Tile("Example","com.example.tv"),Tile("Demo","org.demo")]
 precondition(custom.orderedApps(catalog).map(\.name)==["Demo","Example","com.example"])
@@ -54,15 +53,11 @@ precondition(ADBWire.length(broken)==nil)
 let examples="org.demo/.TV\r\norg.demo/.Main\r\nnet.media/net.media.App$Start\nbad.app/.App; id\nxyz.test/.Open'\nno activities found"
 precondition(ADBWire.components(examples)==["org.demo":"org.demo/.TV","net.media":"net.media/net.media.App$Start"])
 print("ADB packet, component filtering and settings OK")
-custom.favorites=[Tile("B","b"),Tile("A","a"),Tile("C","c")]
-custom.hidden=["b"]
-custom.appOrder=["c","b","a"]
-precondition(custom.orderedFavorites.map(\.id)==["c","a"])
 let hdmi3=MiLinkWire.packet(key:245,sequence:1,up:false)
 precondition(hdmi3.count==68 && hdmi3.prefix(10).elementsEqual([4,0,65,1,0,0,0,1,0,58]))
 precondition(hdmi3[20..<25].elementsEqual([3,0,0,0,245]))
 let menu=MiLinkWire.packet(key:82,sequence:2,up:false,repeats:1)
-precondition(menu[24]==82 && menu[34]==1 && menu[39]==128)
+precondition(menu[24]==82 && menu[34]==1 && menu[39]==0)
 let release=MiLinkWire.packet(key:3,sequence:10,up:true,repeats:9)
 precondition(release[19]==1 && release[34]==0 && release[39]==0)
 let response=Data([4,0,5,2,0,0,0,1])
@@ -76,16 +71,28 @@ precondition(testCatalog.components.count==2 && testCatalog.names["org.demo"]=="
 print("MiLink packets, HDMI 3, long presses and ADB icon data OK")
 let order=[Tile("First","one"),Tile("Second","two"),Tile("Third","three")]
 var display=Device(.projector)
-precondition(display.remoteTiles(order)==order)
-display.favorites=[order[2],order[0]]
-precondition(display.remoteTiles(order)==[order[0],order[2]])
-display.hidden=["one"]
-precondition(display.remoteTiles(order)==[order[2]])
-display.favorites=[]
-precondition(display.remoteTiles(order)==[order[1],order[2]])
+var old=try JSONSerialization.jsonObject(with:JSONEncoder().encode(display)) as! [String:Any]
+old["favorites"]=[["name":"Third","id":"three"]]
+old["hidden"]=["one"]
+old["appOrder"]=["two","three","one"]
+let upgraded=try JSONDecoder().decode(Device.self,from:JSONSerialization.data(withJSONObject:old))
+precondition(upgraded.orderedApps(order).map(\.id)==["two","three","one"])
+precondition(upgraded.shortTitle(returning:true)=="Назад")
+precondition(Device(.console).shortTitle(returning:false)=="Switch")
 display.adbPort=5555
 precondition(display.projectorADB && !display.usesADB)
 let banner=Data([255,216,255]+Array(repeating:0,count:32)+[255,217])
 let bannerCatalog=StickCatalog("BEAM\torg.demo/.TV\tQXBw\t"+banner.base64EncodedString()+"\n")
 precondition(bannerCatalog.icons["org.demo"]==banner)
-print("Favorites, visibility, projector configuration and cover transport OK")
+print("Legacy favorites, manual order, labels and projector configuration OK")
+
+let longMenu=MiLinkWire.packet(key:82,sequence:6,up:false,repeats:5)
+precondition(longMenu[39]==128 && longMenu[34]==5)
+precondition(ProjectorCommand.recent.script(preferProjectivy:false).contains("--longpress 3 "))
+precondition(ProjectorCommand.quickMenu.script(preferProjectivy:false).contains("--longpress 82 "))
+precondition(ProjectorCommand.hdmi3.script(preferProjectivy:false).hasPrefix("if am start -W -n com.xiaomi.mitv.tvplayer/.ExternalSourceActivity --ei input 25"))
+precondition(ProjectorCommand.hdmi3.script(preferProjectivy:true).hasPrefix("if am start -W -n com.spocky.projengmenu/"))
+precondition(ProjectorCommand.accepted("BEAM_DONE\r\n"))
+precondition(!ProjectorCommand.accepted("Error: not found\nBEAM_DONE"))
+precondition(!ProjectorCommand.accepted("failed"))
+print("HDMI source order and projector HOME and MENU holds OK")

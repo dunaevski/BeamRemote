@@ -9,6 +9,7 @@ final class StickADB {
     private let connection:NWConnection
     private let account:String
     private let projectorMode:Bool
+    private let preferProjectivy:Bool
     private let allowImages:Bool
     private static let invalid=BeamError.message("Нет ответа по обычному ADB. Проверьте IP и порт сетевой отладки.")
     private static let denied=BeamError.message("Подтвердите доступ Beam на экране устройства.")
@@ -17,6 +18,7 @@ final class StickADB {
         guard device.usesADB || device.projectorADB,validIP(device.host),let number=device.adbPort,
               let port=NWEndpoint.Port(rawValue:number) else{throw Self.invalid}
         projectorMode=device.projectorADB
+        preferProjectivy=device.preferProjectivyHDMI3==true
         allowImages=device.adbIcons==true
         account="adb.identity."+device.id.uuidString
         connection=NWConnection(host:NWEndpoint.Host(device.host),port:port,using:.tcp)
@@ -133,21 +135,10 @@ final class StickADB {
             }
         }
     }
-    enum ProjectorCommand {case recent,quickMenu,hdmi3}
     func projector(_ command:ProjectorCommand)async throws {
         guard projectorMode else{throw Self.invalid}
-        let script:String
-        switch command {
-        case .recent:script="input keyevent 187"
-        case .quickMenu:script="input keyevent --longpress 82"
-        case .hdmi3:
-            script="""
-            am start -n com.spocky.projengmenu/.ui.guidedActions.activities.input.SourceHDMI3Activity 2>&1
-            """
-        }
-        let reply=try await execute(script+" && echo BEAM_DONE")
-        guard reply.contains("BEAM_DONE"),!reply.contains("Error"),!reply.contains("Exception"),
-              !reply.contains("Permission Denial") else {
+        let reply=try await execute(command.script(preferProjectivy:preferProjectivy))
+        guard ProjectorCommand.accepted(reply) else{
             throw BeamError.message("Проектор отклонил команду ADB")
         }
     }

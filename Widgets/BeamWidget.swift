@@ -53,9 +53,9 @@ struct Dashboard:View {
                                     ForEach(s.sources){t in Button(intent:BeamAction(s,"source",t.id)){Text(t.name).font(.caption).lineLimit(2)}}
                                 }
                             }
-                            if s.favorites.isEmpty { Text("Закрепите приложения в Beam").font(.footnote) }
+                            if (s.shortcuts ?? []).isEmpty { Text("Откройте список приложений в Beam").font(.footnote) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]){
-                                ForEach(s.favorites.prefix(4)){t in
+                                ForEach((s.shortcuts ?? []).prefix(4)){t in
                                     Button(intent:BeamAction(s,"launch",t.id)){Text(t.name).font(.caption).lineLimit(1).frame(maxWidth:.infinity)}
                                 }
                             }

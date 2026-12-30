@@ -56,7 +56,7 @@ struct BeamAction:AppIntent {
                     try await Task.sleep(nanoseconds:250_000_000)
                 }
                 guard home.d.id==device.id else{return .result()}
-                if action=="launch",let tile=device.favorites.first(where:{$0.id==value}) {home.launch(tile)}
+                if action=="launch",let tile=home.widgetShortcut(device.id,value) {home.launch(tile)}
                 else if ["volumeup","volumedown","play","home"].contains(action){home.press(action)}
             }
         }

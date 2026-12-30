@@ -12,18 +12,17 @@ import java.util.HashSet;
 
 // Optional, one-shot catalog reader for a user-authorized Android TV.
 public final class BeamCatalog {
-    private static String image(Drawable d, boolean banner) {
+    private static String image(Drawable d) {
         if(d==null)return "";
         int w=d.getIntrinsicWidth(), h=d.getIntrinsicHeight();
         if(w<=0 || h<=0){w=96;h=96;}
-        int width=banner?320:96,height=banner?180:96;
-        float ratio=Math.min((float)width/w,(float)height/h);
-        int x=(width-Math.round(w*ratio))/2,y=(height-Math.round(h*ratio))/2;
-        Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-        d.setBounds(x,y,width-x,height-y);
+        float ratio=96f/Math.max(w,h);
+        int x=(96-Math.round(w*ratio))/2,y=(96-Math.round(h*ratio))/2;
+        Bitmap bitmap=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888);
+        d.setBounds(x,y,96-x,96-y);
         d.draw(new Canvas(bitmap));
         ByteArrayOutputStream out=new ByteArrayOutputStream();
-        bitmap.compress(banner?Bitmap.CompressFormat.JPEG:Bitmap.CompressFormat.PNG,88,out);
+        bitmap.compress(Bitmap.CompressFormat.PNG,100,out);
         bitmap.recycle();
         return Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
     }
@@ -41,12 +40,7 @@ public final class BeamCatalog {
                 if(!info.activityInfo.exported || !seen.add(pkg))continue;
                 String name=pkg,icon="";
                 try{name=info.loadLabel(pm).toString();}catch(RuntimeException ignored){}
-                try{
-                    Drawable banner=info.activityInfo.loadBanner(pm);
-                    if(banner==null)banner=info.activityInfo.applicationInfo.loadBanner(pm);
-                    icon=image(banner,true);
-                }catch(RuntimeException ignored){}
-                if(icon.isEmpty())try{icon=image(info.loadIcon(pm),false);}catch(RuntimeException ignored){}
+                try{icon=image(info.loadIcon(pm));}catch(RuntimeException ignored){}
                 String label=Base64.encodeToString(name.getBytes("UTF-8"),Base64.NO_WRAP);
                 System.out.println("BEAM\t"+pkg+"/"+info.activityInfo.name+"\t"+label+"\t"+icon);
             }

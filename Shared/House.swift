@@ -37,31 +37,29 @@ struct Device:Identifiable,Codable,Hashable {
     var receiver:UUID?
     var service = ""
     var appleID = ""
-    var favorites:[Tile] = []
     var adbIcons:Bool?
     var adbPort:UInt16?
+    var preferProjectivyHDMI3:Bool?
     var projectorADB:Bool {kind == .projector && (adbPort ?? 0)>0}
     var usesADB:Bool {kind == .stick && (adbPort ?? 0)>0}
     var appOrder:[String]?
     func orderedApps(_ catalog:[Tile])->[Tile] {
         var byID=[String:Tile]()
-        for tile in recent + favorites + catalog { byID[tile.id]=tile }
+        for tile in recent + catalog { byID[tile.id]=tile }
         var ids=Set<String>()
-        let order=(appOrder ?? []) + (favorites + catalog + recent).map(\.id)
+        let order=(appOrder ?? []) + (catalog + recent).map(\.id)
         return order.compactMap{ids.insert($0).inserted ? byID[$0]:nil}
     }
-    func remoteTiles(_ ordered:[Tile])->[Tile] {
-        let pinned=Set(favorites.map(\.id))
-        let visible=ordered.filter{!hidden.contains($0.id)}
-        let starred=visible.filter{pinned.contains($0.id)}
-        return starred.isEmpty ? visible:starred
-    }
-    var orderedFavorites:[Tile] {
-        let pinned=Set(favorites.map(\.id)).subtracting(hidden)
-        return orderedApps([]).filter{pinned.contains($0.id)}
+    func shortTitle(returning:Bool)->String {
+        switch kind {
+        case .projector:return returning ? "Назад":"Проектор"
+        case .stick:return "Стик"
+        case .console:return "Switch"
+        case .apple:return "Apple TV"
+        case .ya:return "Яндекс"
+        }
     }
     var recent:[Tile] = []
-    var hidden:Set<String> = []
     var sections = ["Кнопки","Громкость","Входы","Приложения"]
     var disabled:Set<String> = []
     var buttonOrder:[String]?
@@ -124,13 +122,13 @@ struct Snapshot:Codable {
     var device:String
     var status:String
     var updated:Date?
-    var favorites:[Tile]
+    var shortcuts:[Tile]?
     var sources:[Tile]
     var canPlay:Bool
     var target:UUID?
     var media:String?
     var playing:Bool?
-    static let empty=Snapshot(id:UUID(),name:"Beam",device:"Последний пульт",status:"",favorites:[],sources:[],canPlay:false)
+    static let empty=Snapshot(id:UUID(),name:"Beam",device:"Последний пульт",status:"",shortcuts:[],sources:[],canPlay:false)
     static var shared:UserDefaults? {
         #if os(iOS) || os(macOS)
         guard let group=Bundle.main.object(forInfoDictionaryKey:"BeamGroup") as? String,!group.isEmpty,

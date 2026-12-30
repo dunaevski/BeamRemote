@@ -140,25 +140,17 @@ public final class Bridge extends Service {
                 r.put("apps",array);
             }else if(!apps.containsKey(pkg))r.put("error","Приложение недоступно");
             else if(cmd.equals("icon")){
-                ActivityInfo activity=apps.get(pkg).activityInfo;
-                Drawable icon=null;
-                try{
-                    icon=activity.loadBanner(pm);
-                    if(icon==null)icon=activity.applicationInfo.loadBanner(pm);
-                }catch(RuntimeException ignored){}
-                boolean banner=icon!=null;
-                if(!banner)icon=apps.get(pkg).loadIcon(pm);
-                int bw=banner?320:96,bh=banner?180:96;
-                Bitmap bitmap=Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888);
+                Drawable icon=apps.get(pkg).loadIcon(pm);
+                Bitmap bitmap=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888);
                 int w=icon.getIntrinsicWidth(),h=icon.getIntrinsicHeight();
                 if(w<=0 || h<=0){w=96;h=96;}
-                float scale=Math.min((float)bw/w,(float)bh/h);
+                float scale=96f/Math.max(w,h);
                 int width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
-                int left=(bw-width)/2,top=(bh-height)/2;
+                int left=(96-width)/2,top=(96-height)/2;
                 icon.setBounds(left,top,left+width,top+height);
                 icon.draw(new Canvas(bitmap));
                 ByteArrayOutputStream data=new ByteArrayOutputStream();
-                bitmap.compress(banner?Bitmap.CompressFormat.JPEG:Bitmap.CompressFormat.PNG,88,data);
+                bitmap.compress(Bitmap.CompressFormat.PNG,100,data);
                 r.put("icon",Base64.encodeToString(data.toByteArray(),Base64.NO_WRAP));
             }else if(keys==null)r.put("error","Включите службу кнопок Beam TV на телевизоре");
             else{

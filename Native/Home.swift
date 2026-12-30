@@ -5,7 +5,10 @@ import ItsytvCore
 @MainActor final class Home:ObservableObject {
     static let shared=Home()
     @Published var house:House { didSet { persist() } }
-    @Published var consoleID:UUID?
+    @Published var consoleID:UUID? {
+        didSet {if oldValue != consoleID {consoleStarted=consoleID==nil ? nil:Date()}}
+    }
+    private(set) var consoleStarted:Date?
     var dockDevices:[Device] {
         let devices=house.rooms.flatMap(\.devices)
         let projectors=devices.filter{$0.kind == .projector}
@@ -36,6 +39,7 @@ import ItsytvCore
     @Published var sourceNotice=""
     private var wakeAfterSwitch:UUID?
     private var projectorClient:StickADB?
+    private var projectorError=""
     private var switching=UUID()
     private var projectorGesture=false
     @Published var warning=""
@@ -53,6 +57,19 @@ import ItsytvCore
     private var commandQueue:Task<Void,Never>?
     var d:Device {house.selected}
     var room:Room {house.current}
+    var linkedProjector:Device? {room.projector(for:d)}
+    var console:Device? {room.devices.first{$0.id==consoleID && $0.kind == .console && $0.receiver==d.id}}
+    var visibleTiles:[Tile] {d.shown(tiles)}
+    func toggleVisibility(_ tile:Tile){
+        edit{$0.toggleVisibility(tile.id)}
+        snapshot(ready)
+    }
+    func setStickIcons(_ enabled:Bool){
+        guard d.usesADB else{return}
+        edit{$0.adbIcons=enabled}
+        if !enabled {appImages=[:];artRevision=UUID().uuidString}
+        loadADB()
+    }
     var sources:[Device] { Self.inputs(room) }
     static func inputs(_ room:Room)->[Device] {
         guard let device=room.active else{return []}
@@ -86,7 +103,7 @@ import ItsytvCore
         }
     }
     func widgetShortcut(_ deviceID:UUID,_ id:String)->Tile? {
-        guard d.id==deviceID else{return nil}
+        guard d.id==deviceID,!d.isHidden(id) else{return nil}
         if let item=tiles.first(where:{$0.id==id}) {return item}
         guard let last=widgetData[room.id],last.target==deviceID else{return nil}
         return last.shortcuts?.first{$0.id==id}
@@ -118,11 +135,13 @@ import ItsytvCore
         let list=house.rooms.compactMap { r -> Snapshot? in
             guard let device=r.active else{return nil}
             let previous=widgetData[r.id]
-            var shortcuts=previous?.target==device.id ? previous?.shortcuts:nil
+            var shortcuts=previous?.target==device.id ? previous?.shortcuts?.filter{!device.isHidden($0.id)}:nil
             if device.id==d.id && (!apps.isEmpty || !d.recent.isEmpty) {
-                shortcuts=tiles.prefix(4).map{Tile($0.name,$0.id)}
+                shortcuts=visibleTiles.prefix(4).map{Tile($0.name,$0.id)}
             }
-            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
+            let game=r.id==room.id ? console:nil
+            if game != nil {shortcuts=[]}
+            var s=Snapshot(id:r.id,name:r.name,device:game?.name ?? device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
@@ -290,6 +309,7 @@ import ItsytvCore
         let remoteID=item.kind == .console ? p.id:item.id
         if d.id != remoteID || !ready {select(remoteID)}
         consoleID=item.kind == .console ? item.id:nil
+        snapshot(ready)
         let request=UUID()
         switching=request
         projectorClient?.cancel();projectorClient=nil
@@ -317,17 +337,19 @@ import ItsytvCore
             if item.input==3 {
                 let ok=await ProjectorKey.send(245,host:p.host,hold:false)
                 guard switching==request,!ok else{return}
-                sourceNotice=p.projectorADB ? "HDMI 3 · "+info+". Проверьте ADB на проекторе и способ переключения." :
-                    "HDMI 3 · "+info+". Для прямого переключения включите ADB в параметрах проектора."
+                sourceNotice=p.projectorADB ? "HDMI 3 · "+projectorError : "HDMI 3 · "+info+". Подключите ADB проектора."
             } else {sourceNotice="HDMI "+String(item.input)+" · "+info}
         }
     }
     private func adbProjector(_ device:Device,_ command:ProjectorCommand) async -> Bool {
-        guard device.projectorADB,let client=try? StickADB(device) else{return false}
+        projectorError=""
+        guard device.projectorADB else{return false}
+        let client:StickADB
+        do {client=try StickADB(device)} catch {projectorError=error.localizedDescription;return false}
         projectorClient?.cancel();projectorClient=client
         defer {if projectorClient===client {projectorClient=nil}}
         do {try await client.projector(command);return true}
-        catch {return false}
+        catch {if projectorClient===client {projectorError=error.localizedDescription};return false}
     }
     func helper(_ cmd:String,_ pkg:String=""){
         let device=d,token=epoch,previous=commandQueue
@@ -376,7 +398,7 @@ import ItsytvCore
             // Match the physical remote. Xiaomi handles held HOME separately from APP_SWITCH.
             let ok=await ProjectorKey.send(key=="home" ? 3:82,host:device.host,hold:true)
             guard epoch==token,!ok else{return}
-            sourceNotice=device.projectorADB ? "Нет ответа от ADB и MiLink. Проверьте отладку и порт проектора.":"MiLink не ответил. В настройках проектора можно подключить ADB."
+            sourceNotice=device.projectorADB ? projectorError:"MiLink не ответил. Подключите ADB проектора."
         }
     }
     func patchWall(){
@@ -464,7 +486,11 @@ import ItsytvCore
                     let result=try await client.catalog(icons:device.adbIcons==true && !plain && package==nil)
                     guard epoch==token,adb===client else{return}
                     components=result.components
-                    if package==nil {appImages=result.icons}
+                    if package==nil {
+                        if !result.icons.isEmpty || device.adbIcons != true {appImages=result.icons}
+                        else {appImages=appImages.filter{result.components[$0.key] != nil}}
+                        artRevision=UUID().uuidString
+                    }
                     let revision=UUID().uuidString
                     apps=components.keys.filter{Shortcut.validPackage($0)}.map{pkg in
                         Tile(result.names[pkg] ?? Shortcut.observed(pkg).name,pkg,result.icons[pkg]==nil ? nil:revision)
@@ -480,8 +506,10 @@ import ItsytvCore
                 snapshot(ready)
                 adbStatus="ADB · приложений — "+String(apps.count)
                 if device.adbIcons==true {
-                    adbStatus += appImages.isEmpty ? " · иконки недоступны":" · изображений — "+String(appImages.count)
-                } else {adbStatus += " · иконки выключены"}
+                    if appImages.isEmpty {
+                        adbStatus += plain ? " · ошибка загрузки иконок":" · Android не вернул иконки"
+                    } else {adbStatus += " · иконок — "+String(appImages.count)}
+                }
             } catch {
                 guard epoch==token,adb===client else{return}
                 if device.adbIcons==true && !plain && package==nil {

@@ -40,7 +40,14 @@ public final class BeamCatalog {
                 if(!info.activityInfo.exported || !seen.add(pkg))continue;
                 String name=pkg,icon="";
                 try{name=info.loadLabel(pm).toString();}catch(RuntimeException ignored){}
-                try{icon=image(info.loadIcon(pm));}catch(RuntimeException ignored){}
+                // ResolveInfo may return the same generic launcher drawable for every activity.
+                android.content.pm.ApplicationInfo app=info.activityInfo.applicationInfo;
+                if(app!=null && app.icon!=0){
+                    try{icon=image(pm.getDrawable(pkg,app.icon,app));}catch(RuntimeException ignored){}
+                }
+                if(icon.isEmpty()){
+                    try{icon=image(info.loadIcon(pm));}catch(RuntimeException ignored){}
+                }
                 String label=Base64.encodeToString(name.getBytes("UTF-8"),Base64.NO_WRAP);
                 System.out.println("BEAM\t"+pkg+"/"+info.activityInfo.name+"\t"+label+"\t"+icon);
             }

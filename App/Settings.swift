@@ -6,12 +6,25 @@ struct RemoteSettings:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
     @State private var draft:Device?
+    @State private var projector:Device?
     @State private var pairing=false
     @State private var pin=""
     @State private var library=false
     var body:some View {
         NavigationStack {
             List {
+                if let p=home.linkedProjector {
+                    Section {
+                        Button{projector=p}label:{
+                            HStack{
+                                Label("ADB проектора",systemImage:"videoprojector")
+                                Spacer()
+                                Text(p.projectorADB ? "Проверить":"Подключить").font(.subheadline)
+                                Image(systemName:"chevron.right").font(.caption)
+                            }
+                        }
+                    } footer:{Text("Для HDMI 3 и удержания кнопок «Домой» и «Меню»")}
+                }
                 Section("Подключение"){
                     Button{draft=home.d}label:{
                         HStack{
@@ -34,7 +47,7 @@ struct RemoteSettings:View {
                     }
                     if home.d.kind == .stick {
                         if home.d.usesADB {
-                            Text(home.adbStatus).font(.footnote)
+                            StickIcons(home:home)
                             Button("Обновить список по ADB"){home.reload()}.disabled(home.loading)
                         }
                         Button{pin="";pairing=true;home.connect(pair:true)}label:{Label("Сопрячь пульт со стиком",systemImage:"link")}
@@ -59,6 +72,7 @@ struct RemoteSettings:View {
             .navigationTitle(home.d.name)
             .onChange(of:home.d.id){_,_ in pairing=false;pin=""}
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+            .sheet(item:$projector){p in ProjectorSetup(home:home,device:p)}
             .sheet(isPresented:$library){Library(home:home)}
             .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
         }
@@ -197,35 +211,13 @@ struct DeviceEditor:View {
                     }
                     if value.kind == .apple {Text("Сохраните устройство и выберите Apple TV в списке обнаруженных устройств.").font(.footnote)}
                 }
-                if value.kind == .projector {
-                    Section {
-                        Toggle("Команды проектора через ADB",isOn:Binding(
-                            get:{value.projectorADB},
-                            set:{on in value.adbPort=on ? 5555:nil;port=on ? "5555":""}))
-                        if value.projectorADB {
-                            Picker("HDMI 3 сначала через",selection:Binding(
-                                get:{value.preferProjectivyHDMI3 ?? false},set:{value.preferProjectivyHDMI3=$0})){
-                                Text("Xiaomi").tag(false)
-                                Text("Projectivy").tag(true)
-                            }
-                            Toggle("Иконки с проектора",isOn:Binding(
-                                get:{value.adbIcons==true},set:{value.adbIcons=$0}))
-                            Text("Для чтения иконок Beam временно запускает BeamCatalog через ADB без установки APK.").font(.footnote).foregroundStyle(.secondary)
-                            HStack{
-                                Text("Порт")
-                                TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
-                            }
-                        }
-                    } header:{Text("Недавние, быстрое меню и HDMI 3")} footer:{
-                        Text("Включите сетевую отладку только в доверенной сети и подтвердите ключ на проекторе при первой команде. Нужен классический ADB. Если выбранный способ отклонён, Beam попробует второй.")
-                    }.onAppear{if port.isEmpty,let n=value.adbPort {port=String(n)}}
-                }
                 if value.kind == .stick {
                     Section {
                         Toggle("Приложения через ADB",isOn:Binding(
                             get:{value.usesADB},
                             set:{on in
                                 value.adbPort=on ? 5555:nil
+                                if on && value.adbIcons==nil {value.adbIcons=true}
                                 port=on ? "5555":""
                             }))
                         if value.usesADB {
@@ -288,7 +280,7 @@ struct DeviceEditor:View {
     func save(){
         guard !value.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,value.host.isEmpty || validIP(value.host) else{error="Проверьте название и IPv4";return}
         if value.kind == .console && value.receiver==nil {error="Для Switch нужен вход проектора";return}
-        if value.usesADB || value.projectorADB {
+        if value.usesADB {
             guard validIP(value.host),let number=UInt16(port),number>0 else{error="Проверьте IP и порт ADB";return}
             value.adbPort=number
         }
@@ -405,5 +397,154 @@ struct BackupScreen:View {
                 catch{message=error.localizedDescription;home.connect()}
             }
         }
+    }
+}
+
+struct ProjectorSetup:View {
+    @ObservedObject var home:Home
+    let device:Device
+    @Environment(\.dismiss) private var dismiss
+    @State private var host:String
+    @State private var port:String
+    @State private var useAppSwitch:Bool
+    @State private var launcher:Bool
+    @State private var icons:Bool
+    @State private var client:StickADB?
+    @State private var message=""
+    @State private var passed=false
+    @State private var failed=false
+
+    init(home:Home,device:Device){
+        self.home=home;self.device=device
+        _host=State(initialValue:device.host)
+        _port=State(initialValue:String(device.adbPort ?? 5555))
+        _useAppSwitch=State(initialValue:device.useAppSwitch==true)
+        _launcher=State(initialValue:device.preferProjectivyHDMI3==true)
+        _icons=State(initialValue:device.adbIcons==true)
+    }
+    private var saved:Device? {
+        home.house.rooms.flatMap(\.devices).first{$0.id==device.id && $0.kind == .projector}
+    }
+    private var configured:Device? {
+        guard var p=saved,validIP(host),let number=UInt16(port),number>0 else{return nil}
+        if p.host != host {p.service=""}
+        p.useAppSwitch=useAppSwitch
+        p.host=host;p.adbPort=number;p.preferProjectivyHDMI3=launcher;p.adbIcons=icons
+        return p
+    }
+    private func reset(){
+        client?.cancel();client=nil;message="";failed=false;passed=false
+    }
+    private func run(_ action:ProjectorCommand?=nil){
+        guard let p=configured,client==nil else{return}
+        failed=false
+        let link:StickADB
+        do {link=try StickADB(p)} catch {message=error.localizedDescription;failed=true;return}
+        client=link
+        message="Ожидание ответа. Если на проекторе появился запрос, разрешите подключение Beam."
+        Task { @MainActor in
+            defer {if client===link {client=nil}}
+            do {
+                if let action {try await link.projector(action)}
+                else {try await link.verifyProjector()}
+                guard client===link,saved != nil else{return}
+                if action==nil {
+                    home.house.edit(device.id){current in
+                        current.useAppSwitch=p.useAppSwitch
+                        current.host=p.host;current.service=p.service;current.adbPort=p.adbPort
+                        current.preferProjectivyHDMI3=launcher;current.adbIcons=icons
+                    }
+                    home.sourceNotice=""
+                    passed=true
+                    message="ADB проектора подключён. Параметры сохранены."
+                    if home.d.id==device.id && home.console==nil {home.connect()}
+                } else {
+                    message="Проектор принял команду. Проверьте результат на экране."
+                }
+            } catch {
+                guard client===link else{return}
+                failed=true;message=error.localizedDescription
+            }
+        }
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("IP проектора"){
+                        TextField("192.168.1.10",text:$host).keyboardType(.numbersAndPunctuation)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Порт ADB"){
+                        TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                    }
+                } header:{Text(device.name)} footer:{
+                    Text("Включите сетевую отладку на самом проекторе в доверенной сети. Нужен классический ADB, обычно на порту 5555. Порт MiReCo 6095 оставьте без изменений.")
+                }
+                Section{
+                    Toggle("Команда недавних приложений",isOn:$useAppSwitch)
+                } header:{Text("Удержание «Домой»")} footer:{
+                    Text("Включите, если долгое нажатие не открывает список на проекторе. Beam отправит системную команду Android APP_SWITCH.")
+                }
+                Section{
+                    Picker("Сначала пробовать",selection:$launcher){
+                        Text("Xiaomi").tag(false)
+                        Text("Projectivy").tag(true)
+                    }
+                } header:{Text("HDMI 3")} footer:{
+                    Text("Если команда принята, но вход не сменился, выберите другой способ и подключитесь снова.")
+                }
+                Section {
+                    Button{run()}label:{
+                        HStack{
+                            if client != nil {ProgressView()}
+                            Text("Подключить и сохранить")
+                        }
+                    }.disabled(configured==nil || client != nil)
+                    if configured==nil {Text("Проверьте локальный IPv4 и порт.").foregroundStyle(.red)}
+                    if !message.isEmpty {
+                        Text(message).font(.subheadline).foregroundStyle(failed ? Color.red:Color.primary)
+                    }
+                    if client != nil {Button("Отменить проверку"){reset()}}
+                }
+                if passed {
+                    Section("Проверить на проекторе"){
+                        Button("Удержание «Домой»"){run(.recent)}
+                        Button("Удержание «Меню»"){run(.quickMenu)}
+                        Button("Переключить на HDMI 3"){run(.hdmi3)}
+                    }.disabled(client != nil)
+                }
+                Section {
+                    Toggle("Иконки через ADB",isOn:$icons)
+                } footer:{Text("Для иконок Beam временно запускает BeamCatalog без установки APK. Сохраните изменения кнопкой подключения.")}
+                if saved?.projectorADB==true {
+                    Button("Отключить ADB в Beam",role:.destructive){
+                        reset()
+                        home.house.edit(device.id){$0.adbPort=nil}
+                        if home.d.id==device.id {home.connect()}
+                        dismiss()
+                    }
+                }
+            }
+            .onChange(of:host){_,_ in reset()}
+            .onChange(of:port){_,_ in reset()}
+            .onChange(of:useAppSwitch){_,_ in reset()}
+            .onChange(of:launcher){_,_ in reset()}
+            .onChange(of:icons){_,_ in reset()}
+            .onDisappear{reset()}
+            .navigationTitle("ADB проектора").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+        }
+    }
+}
+
+struct StickIcons:View {
+    @ObservedObject var home:Home
+    var body:some View {
+        Toggle("Иконки со стика",isOn:Binding(
+            get:{home.d.adbIcons==true},set:{home.setStickIcons($0)}))
+        Text("Для чтения иконок Beam временно запускает BeamCatalog через ADB без установки APK.")
+            .font(.footnote).foregroundStyle(.secondary)
+        if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
     }
 }

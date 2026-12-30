@@ -9,15 +9,17 @@ final class StickADB {
     private let connection:NWConnection
     private let account:String
     private let projectorMode:Bool
+    private let useAppSwitch:Bool
     private let preferProjectivy:Bool
     private let allowImages:Bool
     private static let invalid=BeamError.message("Нет ответа по обычному ADB. Проверьте IP и порт сетевой отладки.")
-    private static let denied=BeamError.message("Подтвердите доступ Beam на экране устройства.")
+    private static let denied=BeamError.message("Доступ не подтверждён. Примите запрос Beam на экране устройства и повторите проверку.")
     private static let keyError=BeamError.message("Не удалось подготовить ключ ADB.")
     init(_ device:Device)throws {
         guard device.usesADB || device.projectorADB,validIP(device.host),let number=device.adbPort,
               let port=NWEndpoint.Port(rawValue:number) else{throw Self.invalid}
         projectorMode=device.projectorADB
+        useAppSwitch=device.useAppSwitch==true
         preferProjectivy=device.preferProjectivyHDMI3==true
         allowImages=device.adbIcons==true
         account="adb.identity."+device.id.uuidString
@@ -88,7 +90,11 @@ final class StickADB {
     private func authorize()async throws {
         try await send("CNXN",0x01000000,4096,Data("host::\0".utf8))
         for step in 0..<3 {
-            let (command,kind,_,token)=try await receive()
+            let response:(String,UInt32,UInt32,Data)
+            do {response=try await receive()}
+            catch {if step==2 {throw Self.denied};throw error}
+            let (command,kind,_,token)=response
+            if command=="STLS" {throw BeamError.message("Это порт беспроводной отладки с TLS. Нужен классический ADB по сети.")}
             if command=="CNXN" {return}
             guard command=="AUTH",kind==1,token.count==20 else{throw Self.invalid}
             let key=try identity()
@@ -135,9 +141,17 @@ final class StickADB {
             }
         }
     }
+    func verifyProjector()async throws {
+        guard projectorMode else{throw Self.invalid}
+        let result=try await execute("echo BEAM_READY")
+        guard result.trimmingCharacters(in:.whitespacesAndNewlines)=="BEAM_READY" else{
+            throw BeamError.message("Проектор ответил, но проверка команды ADB не прошла.")
+        }
+    }
     func projector(_ command:ProjectorCommand)async throws {
         guard projectorMode else{throw Self.invalid}
-        let reply=try await execute(command.script(preferProjectivy:preferProjectivy))
+        let action:ProjectorCommand = command == .recent && useAppSwitch ? .appSwitch:command
+        let reply=try await execute(action.script(preferProjectivy:preferProjectivy))
         guard ProjectorCommand.accepted(reply) else{
             throw BeamError.message("Проектор отклонил команду ADB")
         }

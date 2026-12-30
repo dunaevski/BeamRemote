@@ -86,6 +86,8 @@ struct Console:View {
     @Environment(\.scenePhase) private var phase
     @Namespace private var selection
     @State private var power=false
+    @State private var confirmIcons=false
+    @State private var setup:Device?
     @State private var general=false
     @State private var settings=false
     @State private var feedback=0
@@ -104,29 +106,25 @@ struct Console:View {
             GeometryReader { geo in
                 ScrollView {
                     VStack(spacing:14){
-                        if !home.sourceNotice.isEmpty {
-                            Button {home.sourceNotice=""} label:{
-                                HStack{
-                                    Text(home.sourceNotice).font(.footnote).multilineTextAlignment(.leading)
-                                    Spacer()
-                                    Image(systemName:"xmark.circle.fill")
-                                }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:16))
-                            }.buttonStyle(.plain)
-                        }
-                        if !home.ready {
-                            Button { settings=true } label:{
-                                Label(home.status,systemImage:"network").font(.subheadline)
-                                    .frame(maxWidth:.infinity,minHeight:44).background(surface,in:Capsule())
+                        if !home.sourceNotice.isEmpty {sourceMessage}
+                        if let console=home.console {
+                            gameSession(console)
+                        } else {
+                            if !home.ready {
+                                Button { settings=true } label:{
+                                    Label(home.status,systemImage:"network").font(.subheadline)
+                                        .frame(maxWidth:.infinity,minHeight:44).background(surface,in:Capsule())
+                                }
                             }
-                        }
-                        pad.frame(height:min(350,max(200,geo.size.height - 320)))
-                        ForEach(home.d.sections,id:\.self){section in
-                            if !home.d.disabled.contains(section) {
-                                switch section {
-                                case "Громкость":audio
-                                case "Приложения":strip
-                                case "Кнопки":actions
-                                default:EmptyView()
+                            pad.frame(height:min(350,max(200,geo.size.height - 320)))
+                            ForEach(home.d.sections,id:\.self){section in
+                                if !home.d.disabled.contains(section) {
+                                    switch section {
+                                    case "Громкость":audio
+                                    case "Приложения":strip
+                                    case "Кнопки":actions
+                                    default:EmptyView()
+                                    }
                                 }
                             }
                         }
@@ -142,14 +140,15 @@ struct Console:View {
         .onChange(of:phase){_,value in
             UIApplication.shared.isIdleTimerDisabled = value == .active
             if value != .active {home.endHold()}
-            if value == .active && !settings && !general && !home.ready {home.connect()}
+            if value == .active && !settings && !general && setup==nil && !home.ready {home.connect()}
             if value == .background {home.disconnect()}
         }
         .onOpenURL { url in
             guard url.scheme=="beamremote", url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
-            general=false;settings=false;home.showLibrary=false;home.select(device.id)
+            setup=nil;general=false;settings=false;home.showLibrary=false;home.select(device.id)
         }
+        .sheet(item:$setup){p in ProjectorSetup(home:home,device:p)}
         .sheet(isPresented:$general){SettingsScreen(home:home)}
         .sheet(isPresented:$settings){RemoteSettings(home:home)}
         .sheet(isPresented:$home.showLibrary){Library(home:home)}
@@ -162,6 +161,47 @@ struct Console:View {
             Button("Закрыть",role:.cancel){home.warning=""}
         } message:{Text(home.warning)}
     }
+    private var sourceMessage:some View {
+        HStack(alignment:.top){
+            VStack(alignment:.leading,spacing:6){
+                Text(home.sourceNotice).font(.footnote).fixedSize(horizontal:false,vertical:true)
+                if let p=home.linkedProjector {
+                    Button{setup=p}label:{Label("ADB проектора",systemImage:"network")}
+                        .buttonStyle(.bordered).controlSize(.small)
+                }
+            }
+            Spacer()
+            Button{home.sourceNotice=""}label:{Image(systemName:"xmark.circle.fill").frame(width:36,height:36)}
+                .accessibilityLabel("Закрыть")
+        }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:16))
+    }
+    private func gameSession(_ console:Device)->some View {
+        VStack(spacing:18){
+            VStack(spacing:16){
+                Image(systemName:"gamecontroller.fill")
+                    .font(.system(size:72,weight:.medium))
+                    .foregroundStyle(LinearGradient(colors:[.cyan,.indigo,.pink],startPoint:.leading,endPoint:.trailing))
+                    .accessibilityHidden(true)
+                Text("HDMI "+String(console.input)).font(.headline)
+                if let start=home.consoleStarted {
+                    VStack(spacing:4){
+                        Text(start,style:.timer).font(.system(size:36,weight:.medium,design:.rounded))
+                            .monospacedDigit().multilineTextAlignment(.center)
+                        Text("Время с выбора входа").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }.frame(maxWidth:.infinity).padding(.vertical,28).background(surface,in:RoundedRectangle(cornerRadius:30))
+            audio
+            Button{home.projectorHold("menu")}label:{
+                Label("Быстрое меню проектора",systemImage:"slider.horizontal.3")
+                    .frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
+            }
+            Button{home.returnToProjector(home.d)}label:{
+                Label("Вернуться на проектор",systemImage:"arrow.uturn.backward")
+                    .frame(maxWidth:.infinity,minHeight:40)
+            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        }
+    }
     private var header:some View {
         HStack {
             Button{general=true}label:{Image(systemName:"gearshape.fill").frame(width:44,height:44)}
@@ -170,16 +210,21 @@ struct Console:View {
                 VStack(spacing:3){
                     Text(home.room.name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     HStack(spacing:5){
-                        Text(home.d.name).font(.headline).lineLimit(1)
+                        Text(home.console?.name ?? home.d.name).font(.headline).lineLimit(1)
                         Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                     }
-                    if home.ready {
+                    if home.console != nil {
+                        Text("Настройки проектора").font(.caption).foregroundStyle(.secondary)
+                    } else if home.ready {
                         Text(home.media ?? (home.current.isEmpty ? home.status:home.current))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
-            if home.d.kind != .ya {
+            if home.console != nil {
+                Button{if let p=home.linkedProjector {setup=p}}label:{Image(systemName:"network").frame(width:44,height:44)}
+                    .accessibilityLabel("ADB проектора")
+            } else if home.d.kind != .ya {
                 Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
                     .accessibilityLabel("Питание")
             } else {
@@ -323,7 +368,7 @@ struct Console:View {
         let pinned=items.first?.kind == .projector ? 1:0
         let others=Array(items.dropFirst(pinned))
         return HStack(spacing:0){
-            if pinned==1 {dockRow([items[0]],active,compact:true).frame(width:70)}
+            if pinned==1 {dockRow([items[0]],active,compact:true).frame(width:74)}
             if !others.isEmpty {
                 ViewThatFits(in:.horizontal){
                     dockRow(others,active,compact:false)
@@ -346,7 +391,8 @@ struct Console:View {
                         SourceIcon(kind:item.kind,returning:item.kind == .projector && active != item.id)
                             .scaleEffect(0.86).frame(height:29)
                         Text(item.shortTitle(returning:active != item.id))
-                            .font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                            .font(item.kind == .projector ? .system(size:10,weight:.medium):.caption2.weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.72).allowsTightening(true).padding(.horizontal,4)
                     }
                     .foregroundStyle(active==item.id ? Color.accentColor:Color.primary)
                     .frame(minWidth:54,maxWidth:compact ? 68:.infinity,minHeight:52)
@@ -385,18 +431,30 @@ struct Console:View {
             if home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil {
                 Button("Только недавние · подключить список"){settings=true}.font(.footnote)
             } else if home.d.usesADB {
-                Button{settings=true}label:{
-                    Label(home.adbStatus,systemImage:"info.circle").font(.footnote)
+                if home.d.adbIcons != true {
+                    Button{confirmIcons=true}label:{Label("Включить иконки стика",systemImage:"photo.on.rectangle")}.font(.subheadline)
+                        .confirmationDialog("Для чтения иконок Beam временно запустит BeamCatalog на стике через ADB без установки APK.",isPresented:$confirmIcons,titleVisibility:.visible){
+                            Button("Включить и загрузить"){home.setStickIcons(true)}
+                            Button("Отмена",role:.cancel){}
+                        }
+                } else if home.appImages.isEmpty {
+                    Button{home.showLibrary=true}label:{Label(home.adbStatus,systemImage:"info.circle")}.font(.footnote)
                 }
             } else if home.tiles.isEmpty {
                 Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
             }
+            if !home.tiles.isEmpty && home.visibleTiles.isEmpty {
+                Button("Все приложения скрыты · показать список"){home.showLibrary=true}.font(.footnote)
+            }
             ScrollView(.horizontal,showsIndicators:false){
                 LazyHStack(spacing:12){
-                    ForEach(home.tiles){tile in
+                    ForEach(home.visibleTiles){tile in
                         Button {home.launch(tile)} label:{
                             AppArt(device:home.d,tile:tile,width:58)
                         }.buttonStyle(.plain).accessibilityLabel(tile.name)
+                        .contextMenu{
+                            Button{home.toggleVisibility(tile)}label:{Label("Скрыть с пульта",systemImage:"eye.slash")}
+                        }
                     }
                 }
             }
@@ -428,6 +486,12 @@ struct AppArt:View {
         images.countLimit=140
         return images
     }()
+    private var placeholderColor:Color {
+        guard device.kind == .stick else{return .secondary}
+        let colors:[Color]=[.blue,.orange,.teal,.indigo,.green,.pink,.purple,.red]
+        let index=tile.id.utf8.reduce(0){($0 &* 31 &+ Int($1)) % colors.count}
+        return colors[index]
+    }
     private var imageID:String {device.id.uuidString+tile.id+(tile.icon ?? "")+imageSource.artRevision}
     var body:some View {
         Group {
@@ -435,7 +499,7 @@ struct AppArt:View {
                 Image(uiImage:image).resizable().scaledToFit()
             } else {
                 Image(systemName:AppIconFetcher.builtInSymbols[tile.id] ?? Shortcut.observed(tile.id).symbol)
-                    .font(.title2).foregroundStyle(.secondary)
+                    .font(.title2).foregroundStyle(placeholderColor)
             }
         }.frame(width:width,height:width).contentShape(Rectangle())
         .task(id:imageID){
@@ -489,6 +553,12 @@ struct Library:View {
                     Spacer()
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
+            Button{home.toggleVisibility(tile)}label:{
+                Image(systemName:home.d.isHidden(tile.id) ? "eye.slash.fill":"eye.fill")
+                    .font(.title3).foregroundStyle(home.d.isHidden(tile.id) ? Color.orange:Color.accentColor)
+                    .frame(width:44,height:44)
+            }.buttonStyle(.borderless)
+            .accessibilityLabel(home.d.isHidden(tile.id) ? "Показать на пульте":"Скрыть с пульта")
         }.contentShape(Rectangle())
         .onDrop(of:[UTType.plainText],delegate:AppPosition(home:home,dragging:$dragging,target:tile.id))
     }
@@ -496,7 +566,8 @@ struct Library:View {
         NavigationStack{
             List{
                 Section{
-                    if home.d.usesADB || !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
+                    if home.d.usesADB {StickIcons(home:home)}
+                    else if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
                     Button(home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
                     if home.d.kind == .stick || home.d.kind == .projector {
                         TextField(home.d.kind == .stick ? "Пакет или ссылка https://":"Имя пакета",text:$manual)
@@ -509,7 +580,7 @@ struct Library:View {
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
                     }
                 }
-                Section("Перетаскивайте за ручку слева"){
+                Section("Слева — порядок, справа — видимость"){
                     ForEach(home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}){tile in
                         appRow(tile)
                     }

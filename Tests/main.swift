@@ -77,6 +77,19 @@ old["hidden"]=["one"]
 old["appOrder"]=["two","three","one"]
 let upgraded=try JSONDecoder().decode(Device.self,from:JSONSerialization.data(withJSONObject:old))
 precondition(upgraded.orderedApps(order).map(\.id)==["two","three","one"])
+var visibility=upgraded
+precondition(visibility.shown(visibility.orderedApps(order)).map(\.id)==["two","three"])
+visibility.toggleVisibility("two")
+let restoredVisibility=try JSONDecoder().decode(Device.self,from:JSONEncoder().encode(visibility))
+precondition(restoredVisibility.isHidden("two") && restoredVisibility.isHidden("one"))
+visibility.toggleVisibility("one")
+precondition(visibility.shown(visibility.orderedApps(order)).map(\.id)==["three","one"])
+let sources=[Kind.apple,.stick,.console].map{Device($0,input:1,receiver:display.id)}
+let cinema=Room(name:"Cinema",devices:[display]+sources)
+for source in sources+[display] {precondition(cinema.projector(for:source)?.id==display.id)}
+precondition(cinema.projector(for:Device(.ya))==nil)
+precondition(Room(name:"Other",devices:[Device(.projector)]).projector(for:sources[0])==nil)
+precondition(!sources[1].isHidden("two"))
 precondition(upgraded.shortTitle(returning:true)=="Назад")
 precondition(Device(.console).shortTitle(returning:false)=="Switch")
 display.adbPort=5555
@@ -88,6 +101,8 @@ print("Legacy favorites, manual order, labels and projector configuration OK")
 
 let longMenu=MiLinkWire.packet(key:82,sequence:6,up:false,repeats:5)
 precondition(longMenu[39]==128 && longMenu[34]==5)
+precondition(ProjectorCommand.appSwitch.script(preferProjectivy:false).contains("keyevent 187 "))
+precondition(ProjectorCommand.quickMenu.script(preferProjectivy:false).contains("input dpad keyevent --longpress 82 "))
 precondition(ProjectorCommand.recent.script(preferProjectivy:false).contains("--longpress 3 "))
 precondition(ProjectorCommand.quickMenu.script(preferProjectivy:false).contains("--longpress 82 "))
 precondition(ProjectorCommand.hdmi3.script(preferProjectivy:false).hasPrefix("if am start -W -n com.xiaomi.mitv.tvplayer/.ExternalSourceActivity --ei input 25"))

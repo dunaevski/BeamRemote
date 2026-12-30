@@ -39,9 +39,18 @@ struct Device:Identifiable,Codable,Hashable {
     var appleID = ""
     var adbIcons:Bool?
     var adbPort:UInt16?
+    var useAppSwitch:Bool?
     var preferProjectivyHDMI3:Bool?
     var projectorADB:Bool {kind == .projector && (adbPort ?? 0)>0}
     var usesADB:Bool {kind == .stick && (adbPort ?? 0)>0}
+    var hidden:Set<String>?
+    func isHidden(_ package:String)->Bool {hidden?.contains(package)==true}
+    mutating func toggleVisibility(_ package:String){
+        var ids=hidden ?? []
+        if !ids.insert(package).inserted {ids.remove(package)}
+        hidden=ids
+    }
+    func shown(_ items:[Tile])->[Tile] {items.filter{!isHidden($0.id)}}
     var appOrder:[String]?
     func orderedApps(_ catalog:[Tile])->[Tile] {
         var byID=[String:Tile]()
@@ -74,6 +83,10 @@ struct Room:Identifiable,Codable,Hashable {
     var name:String
     var devices:[Device]
     var last:UUID?
+    func projector(for device:Device)->Device? {
+        let target=device.kind == .projector ? device.id:device.receiver
+        return devices.first{$0.kind == .projector && $0.id==target}
+    }
     var active:Device? { devices.first { $0.id == last && $0.kind != .console } ?? devices.first { $0.kind != .console } }
 }
 struct House:Codable {

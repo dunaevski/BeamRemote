@@ -60,11 +60,21 @@ struct StickCatalog {
 // Only fixed projector actions are sent. The source number is a Xiaomi
 // ExternalSourceActivity input ID, not an Android key code.
 enum ProjectorCommand {
-    case recent, quickMenu, hdmi3
+    case recent, quickMenu, hdmi3, appSwitch
     func script(preferProjectivy:Bool)->String {
         switch self {
-        case .recent:return "input keyevent --longpress 3 && echo BEAM_DONE"
-        case .quickMenu:return "input keyevent --longpress 82 && echo BEAM_DONE"
+        case .appSwitch:return "input keyevent 187 && echo BEAM_DONE"
+        case .recent,.quickMenu:
+            // Match a remote's input source. Older Android builds only accept the plain form.
+            let key=self == .recent ? "3":"82"
+            return """
+            result=$(input dpad keyevent --longpress \(key) 2>&1)
+            if [ $? -eq 0 ] && [ -z "$result" ]; then
+              echo BEAM_DONE
+            else
+              input keyevent --longpress \(key) && echo BEAM_DONE
+            fi
+            """
         case .hdmi3:
             let xiaomi="am start -W -n com.xiaomi.mitv.tvplayer/.ExternalSourceActivity --ei input 25"
             let launcher="am start -W -n com.spocky.projengmenu/.ui.guidedActions.activities.input.SourceHDMI3Activity"

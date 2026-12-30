@@ -23,6 +23,6 @@ h.edit(stick.id){$0.input=3}
 precondition(!h.valid)
 h.edit(stick.id){$0.input=1;$0.receiver=tv.id}
 precondition(!h.valid)
-precondition(BridgeClient.parse("0102 0304 0506 0708 090A 0B0C 0D0E 0F10")==Data((1...16).map { UInt8($0) }))
-precondition(BridgeClient.parse("1234")==nil)
+precondition(CodeFormat.parse("0102 0304 0506 0708 090A 0B0C 0D0E 0F10")==Data((1...16).map { UInt8($0) }))
+precondition(CodeFormat.parse("1234")==nil)
 print("Миграция, комнаты, входы, настройки и формат кода проверены.")

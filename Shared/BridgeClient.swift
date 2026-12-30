@@ -11,16 +11,6 @@ struct BridgeReply:Decodable {
     var current:String?
 }
 enum BridgeClient {
-    static func parse(_ s:String)->Data? {
-        let compact=s.filter{!$0.isWhitespace && $0 != "-"}
-        guard compact.utf8.count==32,compact.allSatisfy({ $0.isHexDigit }) else{return nil}
-        var bytes=Data()
-        for i in stride(from:0,to:32,by:2){
-            guard let byte=UInt8(compact.dropFirst(i).prefix(2),radix:16) else{return nil}
-            bytes.append(byte)
-        }
-        return bytes
-    }
     static func send(_ host:String,_ code:Data,_ cmd:String,_ pkg:String="")async throws->BridgeReply {
         guard validIP(host),code.count==16,let url=URL(string:"http://"+host+":8793/beam") else{throw URLError(.badURL)}
         let id=UUID().uuidString

@@ -47,7 +47,7 @@ import ItsytvCore
             let devices=self.house.rooms.flatMap(\.devices)
             for device in devices where device.service==key && device.host != ip {
                 self.house.edit(device.id){$0.host=ip}
-                if self.d.id==device.id {self.connect()}
+                if self.d.id==device.id {Task { @MainActor in self.connect() }}
             }
         }
         persist()
@@ -61,12 +61,12 @@ import ItsytvCore
         guard let prefs=Snapshot.shared else{return}
         let list=house.rooms.compactMap { r -> Snapshot? in
             guard let device=r.active else{return nil}
-            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",favorites:device.favorites.filter{!device.hidden.contains($0.id)},sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector)
+            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",favorites:device.favorites.filter{!device.hidden.contains($0.id)},sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
                 s.updated=Date()
-            } else if let old=widgetData[r.id],old.device==device.name {s.status=old.status;s.updated=old.updated}
+            } else if let old=widgetData[r.id],old.target==device.id {s.status=old.status;s.updated=old.updated}
             widgetData[r.id]=s
             return s
         }
@@ -91,6 +91,7 @@ import ItsytvCore
         apps=[];volume="";current="";appleDevices=[];nearby=[:]
         status="Подключение…"
         finder.start()
+        snapshot()
         if device.kind == .apple {
             tv.startScanning()
             watch(token)
@@ -150,7 +151,12 @@ import ItsytvCore
                         self.current=list.first{$0.id==active}?.name ?? active ?? ""
                     }
                 } else if self.d.kind == .ya && self.ready {self.helper("status")}
-                if self.widgetData[self.room.id]?.status != (self.current.isEmpty ? self.status:self.current) {self.snapshot(self.ready)}
+                if self.d.kind == .apple {
+                    let last=self.widgetData[self.room.id]
+                    if last?.status != (self.current.isEmpty ? self.status:self.current) || (last?.updated?.timeIntervalSinceNow ?? -90) < -60 {
+                        self.snapshot(self.ready)
+                    }
+                }
                 try? await Task.sleep(nanoseconds:self.d.kind == .apple ? 1_000_000_000:15_000_000_000)
             }
         }
@@ -218,11 +224,14 @@ import ItsytvCore
         }
     }
     func press(_ cmd:String){
+        if cmd.hasPrefix("https://") || cmd.hasPrefix("market://") {
+            guard d.kind == .stick else{return}
+        }
         switch d.kind {
         case .projector:project(cmd)
         case .ya:helper(cmd)
         case .stick:
-            if !Stick.shared.send(cmd,d.host){status="Подключите стик"}
+            if !Stick.shared.send(cmd,d.host){status="Подключите стик";ready=false}
         case .apple:
             let buttons:[String:CompanionButton]=["up":.up,"down":.down,"left":.left,"right":.right,"enter":.select,"menu":.menu,"back":.menu,"home":.home,"play":.playPause,"power":.sleep,"wake":.wake,"volumeup":.volumeUp,"volumedown":.volumeDown]
             if ready,let button=buttons[cmd]{tv.pressButton(button)}else{status="Подключите Apple TV"}

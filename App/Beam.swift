@@ -35,6 +35,41 @@ struct Shortcut: Identifiable {
 import ItsytvCore
 import UniformTypeIdentifiers
 
+enum RemoteButton:String,Identifiable,CaseIterable {
+    case back,home,menu,play,projectivy
+    var id:String{rawValue}
+    var title:String {
+        switch self {
+        case .back:return "Назад"
+        case .home:return "Домой"
+        case .menu:return "Меню"
+        case .play:return "Пауза или воспроизведение"
+        case .projectivy:return "Projectivy"
+        }
+    }
+    var symbol:String {
+        switch self {
+        case .back:return "chevron.backward"
+        case .home:return "house.fill"
+        case .menu:return "line.3.horizontal"
+        case .play:return "playpause.fill"
+        case .projectivy:return "square.grid.2x2.fill"
+        }
+    }
+}
+extension Device {
+    var buttons:[RemoteButton] {
+        let defaults:[RemoteButton]
+        switch kind {
+        case .stick:defaults=[.back,.home,.menu,.play]
+        case .projector:defaults=[.back,.home,.menu,.projectivy]
+        default:defaults=[.back,.home,.play]
+        }
+        let order=(buttonOrder ?? []).compactMap{RemoteButton(rawValue:$0)}.filter{defaults.contains($0)}
+        return order+defaults.filter{!order.contains($0)}
+    }
+}
+
 struct Console:View {
     @StateObject private var home=Home.shared
     @Environment(\.scenePhase) private var phase
@@ -211,14 +246,14 @@ struct Console:View {
     }
     private var actions:some View {
         HStack(spacing:10){
-            keyButton("back","chevron.backward","Назад")
-            keyButton("home","house.fill","Домой")
-            if home.d.kind == .stick || home.d.kind == .projector { keyButton("menu","line.3.horizontal","Меню") }
-            if home.d.kind == .projector {
-                Button{home.launch(Tile("Projectivy","com.spocky.projengmenu"))} label:{
-                    Image(systemName:"square.grid.2x2.fill").font(.title3).frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
-                }.accessibilityLabel("Projectivy")
-            } else {keyButton("play","playpause.fill","Пауза или воспроизведение")}
+            ForEach(home.d.buttons.filter{!home.d.disabled.contains($0.rawValue)}){key in
+                Button {
+                    if key == .projectivy {home.launch(Tile("Projectivy","com.spocky.projengmenu"))}
+                    else {press(key.rawValue)}
+                } label:{
+                    Image(systemName:key.symbol).font(.title3.weight(.medium)).frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
+                }.foregroundStyle(.primary).accessibilityLabel(key.title)
+            }
         }
     }
     private var audio:some View {

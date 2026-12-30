@@ -7,6 +7,7 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - run: python3 Tests/verify.py
       - run: bash Tests/check.sh
       - run: bash build.sh
       - uses: actions/upload-artifact@v4

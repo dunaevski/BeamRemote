@@ -124,7 +124,7 @@ struct DeviceEditor:View {
                 Section(room.name){
                     TextField("Название",text:$value.name)
                     if value.kind != .apple && value.kind != .console {
-                        TextField("Локальный IPv4",text:$value.host).keyboardType(.decimalPad)
+                        TextField("Локальный IPv4",text:$value.host).keyboardType(.numbersAndPunctuation)
                             .onChange(of:value.host){_,ip in if home.nearby[value.service] != ip {value.service=""}}
                         ForEach(home.nearby.keys.sorted().filter(matches),id:\.self){key in
                             Button((key.split(separator:"|").last.map(String.init) ?? key)+" · "+(home.nearby[key] ?? "")){
@@ -186,7 +186,7 @@ struct DeviceEditor:View {
         guard h.valid else {error="Этот HDMI уже занят. Выберите другой вход.";return}
         do {
             if !code.isEmpty {
-                guard let bytes=BridgeClient.parse(code) else{error="Нужно 32 символа 0–9 и A–F";return}
+                guard let bytes=CodeFormat.parse(code) else{error="Нужно 32 символа 0–9 и A–F";return}
                 try Vault.write(bytes,value.id.uuidString)
             } else if forget {Vault.remove(value.id.uuidString)}
         } catch {self.error=error.localizedDescription;return}
@@ -204,6 +204,17 @@ struct LayoutEditor:View {
                         home.edit{d in if show{d.disabled.remove(s)}else{d.disabled.insert(s)}}
                     }))
                 }.onMove{a,b in home.edit{$0.sections.move(fromOffsets:a,toOffset:b)}}
+            }
+            Section("Кнопки"){
+                ForEach(home.d.buttons){button in
+                    Toggle(button.title,isOn:Binding(get:{!home.d.disabled.contains(button.id)},set:{show in
+                        home.edit{d in if show{d.disabled.remove(button.id)}else{d.disabled.insert(button.id)}}
+                    }))
+                }.onMove{a,b in
+                    var items=home.d.buttons
+                    items.move(fromOffsets:a,toOffset:b)
+                    home.edit{$0.buttonOrder=items.map(\.id)}
+                }
             }
             Section("Избранное"){
                 ForEach(home.d.favorites){tile in Text(tile.name)}
@@ -228,6 +239,9 @@ struct BackupScreen:View {
     @State private var exporting=false
     @State private var importing=false
     @State private var message=""
+    @State private var legacy=false
+    @State private var legacyIdentity:TVIdentity?
+    @State private var importLegacy=false
     @State private var pending:Backup?
     @State private var confirm=false
     var body:some View {
@@ -240,6 +254,30 @@ struct BackupScreen:View {
                 }.disabled(password.count<10)
                 Button("Восстановить из файла"){importing=true}.disabled(password.count<10)
             }footer:{Text("Сохраните файл в «Файлы» до удаления Beam. Он содержит адреса, настройки и ключи подключений. При утере пароля восстановить его нельзя.")}
+            Section {
+                Button("Импортировать client.p12 из Beam 1.1"){legacy=true}
+                    .fileImporter(isPresented:$legacy,allowedContentTypes:[.data]){ result in
+                        do {
+                            let url=try result.get()
+                            let scoped=url.startAccessingSecurityScopedResource()
+                            defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+                            guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)<100_000 else{throw TVIdentity.failure}
+                            legacyIdentity=try TVIdentity.legacy(Data(contentsOf:url))
+                            importLegacy=true
+                        } catch {message="Выберите исходный client.p12 из вашей сборки Beam 1.1"}
+                    }
+                    .confirmationDialog("Заменить ключ стика прежним ключом?",isPresented:$importLegacy,titleVisibility:.visible){
+                        Button("Заменить ключ",role:.destructive){
+                            guard let id=legacyIdentity else{return}
+                            do {
+                                _=try id.install()
+                                try Vault.write(JSONEncoder().encode(id),"identity")
+                                message="Ключ стика восстановлен";home.connect()
+                            } catch {message=error.localizedDescription}
+                            legacyIdentity=nil
+                        }
+                    }
+            } footer:{Text("Только для перехода с версии 1.1. Используйте свой файл из папки прежней сборки. Не отправляйте его другим людям.")}
             Text(message)
         }.navigationTitle("Резервная копия")
         .fileExporter(isPresented:$exporting,document:document,contentType:.data,defaultFilename:"Beam.beam"){result in

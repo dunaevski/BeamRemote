@@ -1,4 +1,5 @@
 import Foundation
+import WidgetKit
 import AppIntents
 
 struct RoomChoice:AppEntity {
@@ -25,16 +26,17 @@ struct BeamAction:AppIntent {
     static var title:LocalizedStringResource="Управлять через Beam"
     static var openAppWhenRun:Bool=true
     @Parameter(title:"Комната") var room:String
+    @Parameter(title:"Устройство") var target:String
     @Parameter(title:"Действие") var action:String
     @Parameter(title:"Значение") var value:String
     init(){}
     init(_ s:Snapshot,_ action:String,_ value:String="none"){
-        room=s.id.uuidString;self.action=action;self.value=value
+        room=s.id.uuidString;target=s.target?.uuidString ?? "none";self.action=action;self.value=value
     }
     @MainActor func perform()async throws->some IntentResult {
         #if !WIDGET
         let home=Home.shared
-        if let roomID=UUID(uuidString:room),let r=home.house.rooms.first(where:{$0.id==roomID}),let device=r.active {
+        if let roomID=UUID(uuidString:room),let r=home.house.rooms.first(where:{$0.id==roomID}),let device=r.active,device.id.uuidString==target {
             if home.d.id != device.id || !home.ready {home.select(device.id)}
             if action=="source",let id=UUID(uuidString:value),home.sources.contains(where:{$0.id==id}){home.input(id)}
             else if action != "open" {

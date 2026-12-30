@@ -44,6 +44,19 @@ struct TVIdentity:Codable {
     let key:Data
     let certificate:Data
     static let failure=BeamError.message("Не удалось подготовить сертификат Android TV")
+    static func legacy(_ data:Data)throws->TVIdentity {
+        var items:CFArray?
+        let options=[kSecImportExportPassphrase as String:"Beam-local"]
+        guard SecPKCS12Import(data as CFData,options as CFDictionary,&items)==errSecSuccess,
+              let rows=items as? [[String:Any]],let item=rows.first?[kSecImportItemIdentity as String],
+              CFGetTypeID(item as CFTypeRef)==SecIdentityGetTypeID() else{throw failure}
+        let identity=item as! SecIdentity
+        var key:SecKey?,cert:SecCertificate?
+        guard SecIdentityCopyPrivateKey(identity,&key)==errSecSuccess,let key,
+              SecIdentityCopyCertificate(identity,&cert)==errSecSuccess,let cert,
+              let raw=SecKeyCopyExternalRepresentation(key,nil) as Data? else{throw failure}
+        return TVIdentity(key:raw,certificate:SecCertificateCopyData(cert) as Data)
+    }
     static func generate()throws->TVIdentity {
         let attrs:[String:Any]=[kSecAttrKeyType as String:kSecAttrKeyTypeRSA,kSecAttrKeySizeInBits as String:2048]
         guard let key=SecKeyCreateRandomKey(attrs as CFDictionary,nil),
@@ -108,7 +121,7 @@ struct Backup:Codable {
         let result=password.withCString { ptr in salt.withUnsafeBytes { bytes in
             CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),ptr,password.utf8.count,bytes.bindMemory(to:UInt8.self).baseAddress,salt.count,CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),600000,&key,32)
         }}
-        guard result==kCCSuccess else{throw BeamError.message("Ошибка защиты копии")}
+        guard result==0 else{throw BeamError.message("Ошибка защиты копии")}
         return SymmetricKey(data:key)
     }
     func seal(_ password:String)throws->Data {

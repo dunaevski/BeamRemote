@@ -42,6 +42,7 @@ struct Device:Identifiable,Codable,Hashable {
     var hidden:Set<String> = []
     var sections = ["Кнопки","Громкость","Входы","Приложения"]
     var disabled:Set<String> = []
+    var buttonOrder:[String]?
     var touch = true
     init(_ kind:Kind, host:String = "", input:Int = 0, receiver:UUID? = nil) {
         self.kind=kind; name=kind.title; self.host=host; self.input=input; self.receiver=receiver
@@ -104,11 +105,16 @@ struct Snapshot:Codable {
     var favorites:[Tile]
     var sources:[Tile]
     var canPlay:Bool
+    var target:UUID?
     static let empty=Snapshot(id:UUID(),name:"Beam",device:"Открыть пульт",status:"",favorites:[],sources:[],canPlay:false)
     static var shared:UserDefaults? {
+        #if os(iOS) || os(macOS)
         guard let group=Bundle.main.object(forInfoDictionaryKey:"BeamGroup") as? String,!group.isEmpty,
               FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:group) != nil else{return nil}
         return UserDefaults(suiteName:group)
+        #else
+        return nil
+        #endif
     }
     static var rooms:[Snapshot] {
         guard let data=shared?.data(forKey:"snapshots") else{return []}
@@ -118,5 +124,18 @@ struct Snapshot:Codable {
         var c=URLComponents(string:"beamremote://room/"+id.uuidString)!
         c.queryItems=[URLQueryItem(name:"command",value:command),URLQueryItem(name:"value",value:argument)]
         return c.url!
+    }
+}
+
+enum CodeFormat {
+    static func parse(_ s:String)->Data? {
+        let compact=s.filter{!$0.isWhitespace && $0 != "-"}
+        guard compact.utf8.count==32,compact.allSatisfy({ $0.isHexDigit }) else{return nil}
+        var bytes=Data()
+        for i in stride(from:0,to:32,by:2){
+            guard let byte=UInt8(compact.dropFirst(i).prefix(2),radix:16) else{return nil}
+            bytes.append(byte)
+        }
+        return bytes
     }
 }

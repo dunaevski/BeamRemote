@@ -3,3 +3,9 @@ client.der
 *.ipa
 xcuserdata/
 build/
+
+*.apk
+*.idsig
+*.jks*
+*.beam
+*.log

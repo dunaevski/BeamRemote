@@ -1,17 +1,31 @@
-name: Beam IPA
+name: Beam 2
 on: [workflow_dispatch, push]
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: macos-15
+  ios:
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - run: bash Tests/check.sh
       - run: bash build.sh
-      - run: openssl smime -encrypt -binary -aes256 -in Beam.ipa -outform DER -out Beam.ipa.enc delivery.crt
       - uses: actions/upload-artifact@v4
         with:
           name: Beam-unsigned
-          path: Beam.ipa.enc
-          retention-days: 2
+          path: "*.ipa"
+          retention-days: 7
           if-no-files-found: error
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: bash Android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Beam-TV
+          path: Android/BeamTV.apk
+          retention-days: 7

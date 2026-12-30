@@ -34,7 +34,7 @@ final class Xiaomi: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
             DispatchQueue.main.async { done(value.flatMap { (0...100).contains($0) ? $0 : nil }) }
         }.resume()
     }
-    func request(_ host:String,_ key:String,_ launch:Bool, done:@escaping (String,[Shortcut]?) -> Void) {
+    func request(_ host:String,_ key:String,_ launch:Bool, done:@escaping (String,[Tile]?) -> Void) {
         let query:String
         if launch {
             guard key.range(of:"^[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+$",options:.regularExpression) != nil else {
@@ -52,7 +52,7 @@ final class Xiaomi: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
             done("Проверь адрес",nil); return
         }
         client.dataTask(with:url) { data,response,error in
-            func finish(_ message:String,_ items:[Shortcut]? = nil) {
+            func finish(_ message:String,_ items:[Tile]? = nil) {
                 DispatchQueue.main.async { done(message,items) }
             }
             guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {
@@ -67,13 +67,13 @@ final class Xiaomi: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
             guard let rows = payload?["AppInfo"] as? [[String:Any]] else {
                 finish("Прошивка не вернула список. Введи имя пакета."); return
             }
-            var items = [String:String]()
+            var items = [String:Tile]()
             for row in rows {
                 if let id = row["PackageName"] as? String {
-                    items[id] = row["AppName"] as? String ?? id
+                    items[id] = Tile(row["AppName"] as? String ?? id,id,row["IconURL"] as? String)
                 }
             }
-            finish("Приложений · \(items.count)",items.map { Shortcut($0.value,$0.key) }.sorted { $0.name < $1.name })
+            finish("Приложений · \(items.count)",items.values.sorted { $0.name < $1.name })
         }.resume()
     }
 }
@@ -89,6 +89,11 @@ final class Stick {
     private var notify: (String)->Void = { _ in }
 
     var onState: ((String,String?,Int?,Int?) -> Void)?
+    func stop() {
+        generation += 1
+        remote?.disconnect(); pairing?.disconnect(); ready=false; waiting=false
+        notify = { _ in }; onState=nil
+    }
     func connected(_ ip:String) -> Bool { ready && ip == host }
     func start(_ ip:String,_ pair:Bool,_ update:@escaping (String)->Void) {
         guard validIP(ip) else { return }
@@ -100,13 +105,12 @@ final class Stick {
         waiting = false
         host = ip
         notify = update
-        guard let der = Bundle.main.url(forResource:"client",withExtension:"der"),
-              let p12 = Bundle.main.url(forResource:"client",withExtension:"p12") else {
-            update("Отсутствует сертификат пульта"); return
-        }
-        let crypto = CryptoManager()
-        crypto.clientPublicCertificate = { CertManager().getSecKey(der) }
-        let tls = TLSManager { CertManager().cert(p12,"Beam-local") }
+        let identity:SecIdentity, pub:SecKey
+        do { (identity,pub)=try TVIdentity.load().install() }
+        catch { update(error.localizedDescription); return }
+        let crypto=CryptoManager()
+        crypto.clientPublicCertificate = { .Result(pub) }
+        let tls=TLSManager { .Result([[kSecImportItemIdentity as String:identity]] as CFArray) }
         tls.secTrustClosure = { trust in
             crypto.serverPublicCertificate = {
                 guard let key = SecTrustCopyKey(trust) else { return .Error(.secTrustCopyKeyError) }

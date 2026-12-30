@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BeamGroup</key>
+	<string>$(BEAM_GROUP)</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ru</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -13,9 +17,20 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1</string>
+	<string>2.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Beam</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>beamremote</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -23,8 +38,16 @@
 		<key>NSExceptionDomains</key>
 		<dict/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_companion-link._tcp</string>
+		<string>_airplay._tcp</string>
+		<string>_androidtvremote2._tcp</string>
+		<string>_beamtv._tcp</string>
+		<string>_mitv._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Для управления проектором Xiaomi и TV Stick по Wi-Fi.</string>
+	<string>Для поиска телевизоров и управления ими в вашей сети.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -32,107 +32,107 @@ struct Shortcut: Identifiable {
     }
 }
 
-struct Console: View {
-    @State private var stick = false
-    @State private var touch = true
-    @State private var projector = ""
-    @State private var box = ""
-    @State private var pin = ""
-    @State private var target = ""
-    @State private var apps: [Shortcut] = []
-    @State private var recent: [Shortcut] = []
-    @State private var projectorStatus = "Укажи адрес в настройках"
-    @State private var stickStatus = "Укажи адрес в настройках"
-    @State private var listStatus = ""
-    @State private var projectorVolume = ""
-    @State private var stickVolume = ""
-    @State private var origin = CGSize.zero
-    @State private var moved = false
-    @State private var settings = false
-    @State private var library = false
-    @State private var power = false
-    @State private var query = ""
-    @State private var address = ""
-    @State private var stickAddress = ""
-    @State private var problem = ""
-    @State private var revision = 0
-    @State private var volumeRevision = 0
-    @State private var feedback = 0
+import ItsytvCore
+import UniformTypeIdentifiers
+
+struct Console:View {
+    @StateObject private var home=Home.shared
     @Environment(\.scenePhase) private var phase
-
-    private var device:String { stick ? "Xiaomi TV Stick" : "Проектор" }
-    private var status:String { stick ? stickStatus : projectorStatus }
-    private var volume:String { stick ? stickVolume : projectorVolume }
-    private var shortcuts:[Shortcut] { stick ? recent : apps }
-    private var surface:Color { Color(uiColor:.secondarySystemGroupedBackground) }
-    private var background:Color { Color(uiColor:.systemGroupedBackground) }
-
-    var body: some View {
-        VStack(spacing:0) {
+    @State private var power=false
+    @State private var settings=false
+    @State private var library=false
+    @State private var feedback=0
+    @State private var moved=false
+    @State private var origin=CGSize.zero
+    private var surface:Color {Color(uiColor:.secondarySystemGroupedBackground)}
+    private var touch:Bool {home.d.touch}
+    private func press(_ cmd:String){feedback += 1;home.press(cmd)}
+    var body:some View {
+        VStack(spacing:0){
             header
             GeometryReader { geo in
-                let h = min(340,max(190,geo.size.height - 400))
                 ScrollView {
-                    VStack(spacing:14) {
-                        pad.frame(height:h)
-                        actions
-                        audio
-                        inputs
-                        appStrip
-                    }.padding(.horizontal,18).padding(.bottom,12)
+                    VStack(spacing:14){
+                        if !home.ready {
+                            Button { settings=true } label:{
+                                Label(home.status,systemImage:"network").font(.subheadline)
+                                    .frame(maxWidth:.infinity,minHeight:44).background(surface,in:Capsule())
+                            }
+                        }
+                        pad.frame(height:min(350,max(200,geo.size.height - 430)))
+                        ForEach(home.d.sections,id:\.self){section in
+                            if !home.d.disabled.contains(section) {
+                                switch section {
+                                case "Громкость":audio
+                                case "Входы":inputs
+                                case "Приложения":strip
+                                case "Кнопки":actions
+                                default:EmptyView()
+                                }
+                            }
+                        }
+                    }.frame(maxWidth:510).padding(.horizontal,18).padding(.bottom,20).frame(maxWidth:.infinity)
                 }.scrollBounceBehavior(.basedOnSize)
             }
         }
-        .background(background.ignoresSafeArea())
-        #if os(iOS)
+        .background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())
         .sensoryFeedback(.selection,trigger:feedback)
-        #endif
-        .onAppear { restore() }
-        .onChange(of:phase) { _, value in
-            if value == .active && !settings { activate() }
+        .onAppear{home.connect()}
+        .onChange(of:phase){_,value in
+            if value == .active && !settings {home.connect()}
+            if value == .background {home.disconnect()}
         }
-        .sheet(isPresented:$settings) { setup }
-        .sheet(isPresented:$library) { catalog }
-        .confirmationDialog("Питание · " + device,isPresented:$power,titleVisibility:.visible) {
-            Button("Переключить питание",role:.destructive) { press("power") }
-            Button("Отмена",role:.cancel) {}
+        .onOpenURL { url in
+            guard url.scheme=="beamremote", url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
+                  let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
+            settings=false;library=false;home.select(device.id)
         }
+        .sheet(isPresented:$settings){SettingsScreen(home:home)}
+        .sheet(isPresented:$library){Library(home:home)}
+        .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
+            if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
+            Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}
+            Button("Отмена",role:.cancel){}
+        }
+        .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning=""}})){
+            Button("OK"){home.warning=""}
+        } message:{Text(home.warning)}
     }
-
     private var header:some View {
         HStack {
-            Button {
-                address = projector; stickAddress = box; pin = ""; problem = ""; settings = true
-            } label: { Image(systemName:"gearshape").frame(width:44,height:44) }
-            .accessibilityLabel("Настройки")
+            Button {settings=true} label:{ Image(systemName:"gearshape").frame(width:44,height:44) }.accessibilityLabel("Настройки")
             Spacer(minLength:0)
             Menu {
-                Button { choose(false) } label: {
-                    Label("Проектор",systemImage:stick ? "videoprojector":"checkmark")
+                ForEach(home.house.rooms){r in
+                    Section(r.name){
+                        ForEach(r.devices.filter{$0.kind != .console}){d in
+                            Button {home.select(d.id)} label:{Label(d.name,systemImage:d.id==home.d.id ? "checkmark":d.kind.symbol)}
+                        }
+                    }
                 }
-                Button { choose(true) } label: {
-                    Label("Xiaomi TV Stick",systemImage:stick ? "checkmark":"tv")
-                }
-            } label: {
-                VStack(spacing:3) {
-                    HStack(spacing:6) {
-                        Text(device).font(.headline)
+            } label:{
+                VStack(spacing:3){
+                    Text(home.room.name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    HStack(spacing:6){
+                        Text(home.d.name).font(.headline)
                         Image(systemName:"chevron.down.circle.fill").font(.subheadline).foregroundStyle(.secondary)
                     }
-                    #if !os(iOS)
-                    Text("Демо · без сети").font(.caption)
-                    #else
-                    Text(status).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    #endif
-                }.frame(minHeight:48)
-            }.accessibilityHint("Выбрать устройство")
+                    if home.ready {
+                        Text(home.current.isEmpty || home.status != "Подключено" ? home.status:home.current)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }.frame(minHeight:48).foregroundStyle(.primary)
+            }
             Spacer(minLength:0)
-            Button { power = true } label: {
-                Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)
-            }.accessibilityLabel("Питание")
-        }.font(.title3).foregroundStyle(.primary).padding(.horizontal,12).padding(.vertical,8)
+            if home.d.kind != .ya {
+                Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
+                    .accessibilityLabel("Питание")
+            } else {
+                Button {home.connect()} label:{Image(systemName:"arrow.clockwise").frame(width:44,height:44)}
+                    .accessibilityLabel("Обновить")
+            }
+        }.font(.title3).padding(.horizontal,12).padding(.vertical,8)
     }
-
     private var pad:some View {
         ZStack {
             RoundedRectangle(cornerRadius:32,style:.continuous).fill(surface)
@@ -186,7 +186,7 @@ struct Console: View {
             VStack {
                 HStack {
                     Spacer()
-                    Button { touch.toggle(); moved = false; origin = .zero } label: {
+                    Button { home.edit { $0.touch.toggle() }; moved = false; origin = .zero } label: {
                         #if os(iOS)
                         Image(systemName:touch ? "dpad":"hand.draw").font(.title3).frame(width:48,height:48)
                         #else
@@ -210,336 +210,158 @@ struct Console: View {
         }.foregroundStyle(.primary).accessibilityLabel(title)
     }
     private var actions:some View {
-        HStack(spacing:10) {
+        HStack(spacing:10){
             keyButton("back","chevron.backward","Назад")
             keyButton("home","house.fill","Домой")
-            keyButton("menu","line.3.horizontal","Меню")
-            if stick { keyButton("play","playpause.fill","Пауза или воспроизведение") }
-            else {
-                Button { launch("com.spocky.projengmenu") } label: {
-                    Image(systemName:"square.grid.2x2.fill").font(.title3)
-                        .frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
-                }.accessibilityLabel("Открыть Projectivy")
-            }
+            if home.d.kind == .stick || home.d.kind == .projector { keyButton("menu","line.3.horizontal","Меню") }
+            if home.d.kind == .projector {
+                Button{home.launch(Tile("Projectivy","com.spocky.projengmenu"))} label:{
+                    Image(systemName:"square.grid.2x2.fill").font(.title3).frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
+                }.accessibilityLabel("Projectivy")
+            } else {keyButton("play","playpause.fill","Пауза или воспроизведение")}
         }
     }
     private var audio:some View {
-        HStack(spacing:2) {
+        HStack{
             keyButton("volumedown","minus","Тише")
-            VStack(spacing:2) {
-                Text(volume.isEmpty ? "Громкость" : "Громкость · " + volume).font(.subheadline.weight(.semibold))
-                Text(device).font(.caption).foregroundStyle(.secondary)
-            }.frame(maxWidth:.infinity).layoutPriority(1)
+            VStack(spacing:2){
+                Text(home.volume.isEmpty ? "Громкость":"Громкость · "+home.volume).font(.subheadline.weight(.semibold))
+                Text(home.d.name).font(.caption).foregroundStyle(.secondary)
+            }.layoutPriority(1)
             keyButton("volumeup","plus","Громче")
         }.padding(.horizontal,6).background(surface,in:Capsule())
     }
-    private var inputs:some View {
-        HStack(alignment:.top,spacing:9) {
-            source(1,"TV Stick","tv",.blue)
-            source(2,"Nintendo Switch","gamecontroller.fill",.red)
-            source(3,"Apple TV","appletv.fill",.primary)
+    @ViewBuilder private var inputs:some View {
+        if !home.sources.isEmpty {
+            HStack(spacing:10){
+                ForEach(home.sources){d in
+                    Button {home.input(d.id)} label:{
+                        VStack(spacing:5){
+                            Image(systemName:d.kind.symbol).font(.title2).foregroundStyle(d.kind == .console ? Color.red:d.kind == .apple ? Color.primary:Color.accentColor)
+                            Text(d.name).font(.caption.bold()).lineLimit(2,reservesSpace:true).minimumScaleFactor(0.8)
+                            Text("HDMI "+String(d.input)).font(.caption2).foregroundStyle(.secondary)
+                        }.padding(.vertical,10).frame(maxWidth:.infinity).background(surface,in:RoundedRectangle(cornerRadius:20))
+                    }.buttonStyle(.plain)
+                }
+            }
         }
     }
-    private func source(_ n:Int,_ name:String,_ symbol:String,_ tint:Color) -> some View {
-        Button {
-            feedback += 1
-            mi("hdmi" + String(n),source:n)
-        } label: {
-            VStack(spacing:4) {
-                #if os(iOS)
-                Image(systemName:symbol).font(.title2).foregroundStyle(tint).frame(height:28)
-                #else
-                Image(systemName:n == 2 ? symbol : "play.fill").font(.title2).foregroundStyle(tint).frame(height:28)
-                #endif
-                Text(name).font(.caption.weight(.semibold)).foregroundStyle(.primary)
-                    .minimumScaleFactor(0.82).lineLimit(2).frame(minHeight:30)
-                Text("HDMI " + String(n)).font(.caption2).foregroundStyle(.secondary)
-            }.frame(maxWidth:.infinity).padding(.vertical,9).background(surface,in:RoundedRectangle(cornerRadius:19))
-        }.buttonStyle(.plain).accessibilityHint("Переключить вход проектора")
-    }
-    private var appStrip:some View {
-        VStack(alignment:.leading,spacing:2) {
-            Button { query = ""; target = ""; problem = ""; library = true } label: {
-                HStack {
-                    Text(stick ? "Недавние" : "Приложения").font(.headline).foregroundStyle(Color.primary)
+    private var strip:some View {
+        VStack(alignment:.leading,spacing:4){
+            Button{library=true} label:{
+                HStack{
+                    Text("Приложения").font(.headline).foregroundStyle(Color.primary)
                     Spacer()
+                    if home.loading{ProgressView()}
                     Text("Все").font(.subheadline)
                     Image(systemName:"chevron.right").font(.caption.bold())
                 }.frame(minHeight:44)
             }
-            if shortcuts.isEmpty {
-                Text(stick ? "Открой приложение на стике, и оно появится здесь." : listStatus)
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal,showsIndicators:false) {
-                    HStack(spacing:8) {
-                        ForEach(shortcuts.prefix(12)) { item in
-                            Button { launch(item.id) } label: {
-                                Label(item.name,systemImage:item.symbol).font(.subheadline.weight(.medium))
-                                    .padding(.horizontal,14).frame(minHeight:48).background(surface,in:Capsule())
-                            }
-                        }
+            if home.visible.isEmpty {
+                Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal,showsIndicators:false){
+                LazyHStack(spacing:12){
+                    ForEach(home.visible.prefix(20)){tile in
+                        Button {home.launch(tile)} label:{
+                            VStack{
+                                AppArt(device:home.d,tile:tile)
+                                Text(tile.name).font(.caption).lineLimit(1)
+                            }.frame(width:78)
+                        }.buttonStyle(.plain)
                     }
                 }
             }
         }
-    }
-    private var catalog:some View {
-        NavigationStack {
-            List {
-                if stick {
-                    Section {
-                        Button("Все приложения на экране ТВ") { press("apps"); library = false }
-                        Button("YouTube") { launch("https://www.youtube.com/") }
-                        Button("Netflix") { launch("https://www.netflix.com/title") }
-                    } footer: {
-                        Text("Стик сообщает открытые приложения. Их история остаётся на iPhone. Запуск зависит от поддержки ссылок на стике.")
-                    }
-                } else {
-                    Section {
-                        Button("Обновить список") { loadApps() }
-                        Text(listStatus).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Открыть вручную") {
-                    TextField(stick ? "Ссылка https:// или пакет":"Имя пакета Android",text:$target)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.asciiCapable)
-                    Button("Открыть") { launch(target) }.disabled(target.isEmpty)
-                    if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
-                }
-                Section(stick ? "Недавние на стике":"На проекторе") {
-                    ForEach(shortcuts.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) }) { item in
-                        Button { launch(item.id) } label: {
-                            Label {
-                                VStack(alignment:.leading) {
-                                    Text(item.name).foregroundStyle(Color.primary)
-                                    Text(item.id).font(.caption).foregroundStyle(.secondary)
-                                }
-                            } icon: { Image(systemName:item.symbol) }
-                        }
-                    }
-                    if stick && !recent.isEmpty {
-                        Button("Очистить историю",role:.destructive) {
-                            recent = []
-                            UserDefaults.standard.removeObject(forKey:"recent." + box)
-                        }
-                    }
-                }
-            }
-            .searchable(text:$query,prompt:"Название или пакет")
-            .navigationTitle(stick ? "TV Stick":"Приложения")
-            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Готово") { library = false } } }
-        }
-    }
-    private var setup:some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("IP проектора",text:$address).keyboardType(.decimalPad)
-                    TextField("IP стика",text:$stickAddress).keyboardType(.decimalPad)
-                    if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
-                } header: { Text("Адреса устройств") } footer: {
-                    Text("Для проектора укажи адрес из MiReco. Оба устройства должны быть в одной сети с iPhone.")
-                }
-                Section("Android TV") {
-                    Text(stickStatus).font(.subheadline)
-                    Button("Подключить стик") { configure(false) }
-                    Button("Новое сопряжение") { configure(true) }
-                    TextField("Код с экрана ТВ",text:$pin).keyboardType(.asciiCapable)
-                        .autocorrectionDisabled().textInputAutocapitalization(.characters)
-                    Button("Отправить код") { Stick.shared.code(pin.uppercased(),box); pin = "" }
-                        .disabled(pin.utf8.count != 6 || !pin.allSatisfy { $0.isHexDigit } || box != stickAddress)
-                }
-                Section("Управление") {
-                    Toggle("Тачпад",isOn:$touch)
-                    Text("Громкость меняется на выбранном устройстве. HDMI всегда переключает вход проектора.").font(.footnote)
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("Закрыть") { settings = false } }
-                ToolbarItem(placement:.confirmationAction) {
-                    Button("Готово") {
-                        if save() { settings = false; activate() }
-                    }
-                }
-            }
-        }
-    }
-    private func restore() {
-        let defaults = UserDefaults.standard
-        projector = defaults.string(forKey:"projector") ?? ""
-        box = defaults.string(forKey:"stick") ?? ""
-        #if !os(iOS)
-        box = "TV Stick"
-        projector = "MiReco"
-        #endif
-        stick = defaults.bool(forKey:"selectedStick")
-        restoreRecent()
-        Stick.shared.onState = { ip, package, level, maximum in
-            guard ip == box else { return }
-            if let level, let maximum { stickVolume = "\(level)/\(maximum)" }
-            if let package, validPackage(package) {
-                recent.removeAll { $0.id == package }
-                recent.insert(Shortcut.observed(package),at:0)
-                recent = Array(recent.prefix(30))
-                UserDefaults.standard.set(recent.map(\.id),forKey:"recent." + ip)
-            }
-        }
-        activate()
-    }
-    private func restoreRecent() {
-        recent = (UserDefaults.standard.stringArray(forKey:"recent." + box) ?? []).map(Shortcut.observed)
-    }
-    private func save() -> Bool {
-        guard (address.isEmpty || validIP(address)),(stickAddress.isEmpty || validIP(stickAddress)) else {
-            problem = "Проверь IPv4-адреса домашней сети"; return false
-        }
-        problem = ""
-        if box != stickAddress {
-            box = stickAddress; stickVolume = ""; stickStatus = "Нет подключения"; restoreRecent()
-        }
-        if projector != address {
-            projector = address; projectorVolume = ""; apps = []; revision += 1
-        }
-        UserDefaults.standard.set(projector,forKey:"projector")
-        UserDefaults.standard.set(box,forKey:"stick")
-        return true
-    }
-    private func configure(_ pair:Bool) {
-        guard save() else { return }
-        guard !box.isEmpty else { problem = "Укажи IP стика"; return }
-        stick = true
-        UserDefaults.standard.set(true,forKey:"selectedStick")
-        connect(pair)
-    }
-    private func choose(_ value:Bool) {
-        stick = value
-        UserDefaults.standard.set(value,forKey:"selectedStick")
-        problem = ""; target = ""; power = false; origin = .zero; moved = false
-        activate()
-    }
-    private func activate() {
-        if stick {
-            if box.isEmpty { stickStatus = "Укажи IP стика в настройках" }
-            else if Stick.shared.connected(box) { stickStatus = "Подключён" }
-            else { connect(false) }
-        } else {
-            loadApps()
-            readVolume()
-        }
-    }
-    private func connect(_ pair:Bool) {
-        let ip = box
-        stickVolume = ""; stickStatus = "Подключение…"
-        Stick.shared.start(ip,pair) { info in
-            if box == ip { stickStatus = info }
-        }
-    }
-    private func readVolume() {
-        let ip = projector
-        volumeRevision += 1
-        let token = volumeRevision
-        Xiaomi.shared.volume(ip) { level in
-            if ip == projector && token == volumeRevision { projectorVolume = level.map { String($0) } ?? "" }
-        }
-    }
-    private func loadApps() {
-        let ip = projector
-        guard validIP(ip) else {
-            projectorStatus = "Укажи IP в настройках"; listStatus = "Сначала добавь проектор в настройках."; return
-        }
-        revision += 1
-        let token = revision
-        listStatus = "Загружаю приложения…"
-        projectorStatus = "Подключение…"
-        Xiaomi.shared.request(ip,"list",false) { info, list in
-            guard token == revision, ip == projector else { return }
-            listStatus = info
-            if let list {
-                apps = list
-                projectorStatus = "Подключён"
-            } else { projectorStatus = "Список недоступен" }
-        }
-    }
-    private func press(_ key:String) {
-        feedback += 1
-        if stick {
-            stickStatus = Stick.shared.send(key,box) ? "Подключён":"Подключи стик в настройках"
-        } else { mi(key) }
-    }
-    private func mi(_ key:String,launch:Bool = false,source:Int? = nil) {
-        let ip = projector
-        guard validIP(ip) else {
-            if stick { stickStatus = "Для HDMI укажи IP проектора" }
-            else { projectorStatus = "Укажи IP в настройках" }
-            return
-        }
-        Xiaomi.shared.request(ip,key,launch) { info,_ in
-            guard ip == projector else { return }
-            let success = info == "Проектор · запрос отправлен"
-            projectorStatus = success ? "Подключён":info
-            if let source {
-                if success { choose(source == 1) }
-                else if stick { stickStatus = "Проектор не переключил HDMI" }
-            }
-            if key.hasPrefix("volume") { readVolume() }
-        }
-    }
-    private func validPackage(_ id:String) -> Bool {
-        id.range(of:"^[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+$",options:.regularExpression) != nil
-    }
-    private func launch(_ id:String) {
-        problem = ""
-        if stick {
-            let links = ["com.google.android.youtube.tv":"https://www.youtube.com/",
-                         "com.netflix.ninja":"https://www.netflix.com/title",
-                         "com.spotify.tv.android":"https://open.spotify.com/"]
-            let raw = validPackage(id) ? (links[id] ?? "market://details?id=" + id) : id
-            guard let url = URL(string:raw),url.host != nil,
-                  url.scheme == "https" || (validPackage(id) && url.scheme == "market") else {
-                problem = "Укажи ссылку https:// или имя пакета"; return
-            }
-            stickStatus = Stick.shared.send(url.absoluteString,box) ? "Ссылка отправлена":"Проверь подключение и ссылку"
-        } else {
-            guard validPackage(id) else { problem = "Проверь имя пакета"; return }
-            mi(id,launch:true)
-        }
-        library = false
     }
 }
 
-#if !os(iOS)
-// The WebAssembly preview has no access to the user's home network.
-func validIP(_ host:String) -> Bool { true }
-final class Xiaomi {
-    static let shared = Xiaomi()
-    var level = 24
-    func volume(_ host:String, done:@escaping (Int?) -> Void) { done(level) }
-    func request(_ host:String,_ key:String,_ launch:Bool, done:@escaping (String,[Shortcut]?) -> Void) {
-        if key == "volumeup" { level = min(100,level+1) }
-        if key == "volumedown" { level = max(0,level-1) }
-        done("Проектор · запрос отправлен",key == "list" ?
-            ["com.spocky.projengmenu","com.google.android.youtube.tv","org.videolan.vlc"].map(Shortcut.observed) : nil)
+struct AppArt:View {
+    let device:Device
+    let tile:Tile
+    @State private var image:UIImage?
+    private static let cache=NSCache<NSString,UIImage>()
+    var body:some View {
+        ZStack {
+            if let image {Image(uiImage:image).resizable().scaledToFit()}
+            else {
+                Color.accentColor.opacity(0.12)
+                Image(systemName:AppIconFetcher.builtInSymbols[tile.id] ?? Shortcut.observed(tile.id).symbol)
+                    .font(.title2).foregroundStyle(Color.accentColor)
+            }
+        }.frame(width:50,height:50).clipShape(RoundedRectangle(cornerRadius:13))
+        .task(id:device.id.uuidString+tile.id){
+            let key=(device.id.uuidString+tile.id) as NSString
+            image=Self.cache.object(forKey:key)
+            guard image==nil else{return}
+            var data:Data?
+            if device.kind == .apple {
+                data=await withCheckedContinuation{continuation in
+                    AppIconFetcher.fetchIconData(bundleID:tile.id,name:tile.name){continuation.resume(returning:$0)}
+                }
+            }else if device.helper,let code=try? Vault.read(device.id.uuidString){
+                data=try? await BridgeClient.send(device.host,code,"icon",tile.id).icon
+            }else if device.kind == .projector,let icon=tile.icon,let u=URL(string:icon),
+                     validIP(device.host),u.scheme=="http",u.host==device.host,u.port==6095,
+                     u.path=="/request",u.query?.hasPrefix("action=getResource&")==true {
+                data=try? await URLSession.shared.data(from:u,delegate:Xiaomi.shared).0
+            }
+            if !Task.isCancelled,let data,data.count<2_000_000,let pic=UIImage(data:data){Self.cache.setObject(pic,forKey:key);image=pic}
+        }
     }
 }
-final class Stick {
-    static let shared = Stick()
-    var onState: ((String,String?,Int?,Int?) -> Void)?
-    var level = 8
-    func connected(_ ip:String) -> Bool { false }
-    func start(_ ip:String,_ pair:Bool,_ update:@escaping (String)->Void) {
-        update("Демо · без подключения")
-        onState?(ip,"com.netflix.ninja",level,15)
-        onState?(ip,"com.spotify.tv.android",level,15)
+
+struct Library:View {
+    @ObservedObject var home:Home
+    @Environment(\.dismiss) private var dismiss
+    @State private var query=""
+    @State private var manual=""
+    var body:some View {
+        NavigationStack{
+            List{
+                Section{
+                    Button(home.d.kind == .stick && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
+                    if home.d.kind == .stick || home.d.kind == .projector {
+                        TextField(home.d.kind == .stick ? "Пакет или ссылка https://":"Имя пакета",text:$manual)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("Открыть"){home.launch(Tile(manual,manual));dismiss()}.disabled(manual.isEmpty)
+                    }
+                    if home.d.kind == .stick {
+                        Button("YouTube"){home.launch(Tile("YouTube","com.google.android.youtube.tv"));dismiss()}
+                        Button("Netflix"){home.launch(Tile("Netflix","com.netflix.ninja"));dismiss()}
+                        Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
+                    }
+                }
+                Section("Звезда закрепляет, глаз скрывает с пульта"){
+                    ForEach(home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}){tile in
+                        HStack{
+                            Button {home.launch(tile);dismiss()} label:{
+                                HStack{
+                                    AppArt(device:home.d,tile:tile)
+                                    VStack(alignment:.leading){
+                                        Text(tile.name)
+                                        Text(tile.id).foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                                    }
+                                }
+                            }.buttonStyle(.plain)
+                            Spacer()
+                            Button {
+                                home.edit{d in
+                                    if d.favorites.contains(where:{$0.id==tile.id}) {d.favorites.removeAll{$0.id==tile.id}}
+                                    else {d.favorites.append(tile);d.hidden.remove(tile.id)}
+                                };home.snapshot(home.ready)
+                            }label:{Image(systemName:home.d.favorites.contains(where:{$0.id==tile.id}) ? "star.fill":"star").frame(width:44,height:44)}
+                                .accessibilityLabel("Избранное").buttonStyle(.borderless)
+                            Button {
+                                home.edit{d in if !d.hidden.insert(tile.id).inserted {d.hidden.remove(tile.id)}}
+                                home.snapshot(home.ready)
+                            }label:{Image(systemName:home.d.hidden.contains(tile.id) ? "eye.slash":"eye").frame(width:44,height:44)}
+                                .accessibilityLabel("Показать на пульте").buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }.searchable(text:$query).navigationTitle(home.d.name)
+            .toolbar{Button("Готово"){dismiss()}}
+        }
     }
-    func send(_ key:String,_ ip:String) -> Bool {
-        if key == "volumeup" { level = min(15,level+1) }
-        if key == "volumedown" { level = max(0,level-1) }
-        onState?(ip,nil,level,15)
-        return true
-    }
-    func code(_ pin:String,_ ip:String) {}
 }
-#endif

@@ -13,20 +13,25 @@
 		<key>000000000000000000000001</key>
 		<dict>
 			<key>isa</key>
-			<string>PBXFileReference</string>
-			<key>lastKnownFileType</key>
-			<string>sourcecode.swift</string>
-			<key>path</key>
-			<string>App/Beam.swift</string>
-			<key>sourceTree</key>
-			<string>&lt;group&gt;</string>
+			<string>XCRemoteSwiftPackageReference</string>
+			<key>repositoryURL</key>
+			<string>https://github.com/nickustinov/itsytv-core.git</string>
+			<key>requirement</key>
+			<dict>
+				<key>kind</key>
+				<string>revision</string>
+				<key>revision</key>
+				<string>0d6227cbb2a0f166c0948e8ef00bff48391917cb</string>
+			</dict>
 		</dict>
 		<key>000000000000000000000002</key>
 		<dict>
-			<key>fileRef</key>
-			<string>000000000000000000000001</string>
 			<key>isa</key>
-			<string>PBXBuildFile</string>
+			<string>XCSwiftPackageProductDependency</string>
+			<key>package</key>
+			<string>000000000000000000000001</string>
+			<key>productName</key>
+			<string>ItsytvCore</string>
 		</dict>
 		<key>000000000000000000000003</key>
 		<dict>
@@ -35,7 +40,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Native/Remote.swift</string>
+			<string>App/Beam.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -53,7 +58,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/CertManager.swift</string>
+			<string>App/Settings.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -71,7 +76,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Commands/DeepLink.swift</string>
+			<string>Native/Discovery.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -89,7 +94,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Commands/Direction.swift</string>
+			<string>Native/Home.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -107,7 +112,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Commands/Key.swift</string>
+			<string>Native/Remote.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -125,7 +130,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Commands/KeyPress.swift</string>
+			<string>Native/Secure.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -143,7 +148,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/CryptoManager.swift</string>
+			<string>Vendor/CertManager.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -161,7 +166,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Errors.swift</string>
+			<string>Vendor/Commands/DeepLink.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -179,7 +184,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/CommandNetwork/AndroidTVConfigurationMessage.swift</string>
+			<string>Vendor/Commands/Direction.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -197,7 +202,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/CommandNetwork/CommandNetwork.swift</string>
+			<string>Vendor/Commands/Key.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -215,7 +220,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/CommandNetwork/Ping.swift</string>
+			<string>Vendor/Commands/KeyPress.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -233,7 +238,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/CommandNetwork/SecodConfiguration.swift</string>
+			<string>Vendor/CryptoManager.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -251,7 +256,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/CommandNetwork/SecondConfigurationResponse.swift</string>
+			<string>Vendor/Errors.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -269,7 +274,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/CommandNetwork/VolumeLevel.swift</string>
+			<string>Vendor/Network/CommandNetwork/AndroidTVConfigurationMessage.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -287,7 +292,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/PairingNetwork/Configuration.swift</string>
+			<string>Vendor/Network/CommandNetwork/CommandNetwork.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -305,7 +310,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/PairingNetwork/Option.swift</string>
+			<string>Vendor/Network/CommandNetwork/Ping.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -323,7 +328,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/PairingNetwork/Pairing.swift</string>
+			<string>Vendor/Network/CommandNetwork/SecodConfiguration.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -341,7 +346,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/PairingNetwork/PairingNetwork.swift</string>
+			<string>Vendor/Network/CommandNetwork/SecondConfigurationResponse.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -359,7 +364,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/PairingNetwork/Secret.swift</string>
+			<string>Vendor/Network/CommandNetwork/VolumeLevel.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -377,7 +382,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/Network/RequestDataProtocol.swift</string>
+			<string>Vendor/Network/PairingNetwork/Configuration.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -395,7 +400,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/PairingManager.swift</string>
+			<string>Vendor/Network/PairingNetwork/Option.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -413,7 +418,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/RemoteManager.swift</string>
+			<string>Vendor/Network/PairingNetwork/Pairing.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -431,7 +436,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/TLSManager.swift</string>
+			<string>Vendor/Network/PairingNetwork/PairingNetwork.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -449,7 +454,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/coding/Decoder.swift</string>
+			<string>Vendor/Network/PairingNetwork/Secret.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -467,7 +472,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/coding/Encoder.swift</string>
+			<string>Vendor/Network/RequestDataProtocol.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -485,7 +490,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/misc/Logger.swift</string>
+			<string>Vendor/PairingManager.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -503,7 +508,7 @@
 			<key>lastKnownFileType</key>
 			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>Vendor/misc/Result.swift</string>
+			<string>Vendor/RemoteManager.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -519,9 +524,9 @@
 			<key>isa</key>
 			<string>PBXFileReference</string>
 			<key>lastKnownFileType</key>
-			<string>file</string>
+			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>client.der</string>
+			<string>Vendor/TLSManager.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -537,9 +542,9 @@
 			<key>isa</key>
 			<string>PBXFileReference</string>
 			<key>lastKnownFileType</key>
-			<string>file</string>
+			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>client.p12</string>
+			<string>Vendor/coding/Decoder.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -555,9 +560,9 @@
 			<key>isa</key>
 			<string>PBXFileReference</string>
 			<key>lastKnownFileType</key>
-			<string>file</string>
+			<string>sourcecode.swift</string>
 			<key>path</key>
-			<string>LICENSE.md</string>
+			<string>Vendor/coding/Encoder.swift</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
@@ -570,6 +575,157 @@
 		</dict>
 		<key>00000000000000000000003F</key>
 		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Vendor/misc/Logger.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000040</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000003F</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000041</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Vendor/misc/Result.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000042</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000041</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000043</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Shared/House.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000044</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000043</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000045</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Shared/Actions.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000046</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000045</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000047</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Shared/BridgeClient.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000048</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000047</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000049</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>productRef</key>
+			<string>000000000000000000000002</string>
+		</dict>
+		<key>00000000000000000000004A</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>folder.assetcatalog</string>
+			<key>path</key>
+			<string>Assets.xcassets</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>00000000000000000000004B</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000004A</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000004C</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>text</string>
+			<key>path</key>
+			<string>LICENSE.md</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>00000000000000000000004D</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000004C</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000004E</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>text</string>
+			<key>path</key>
+			<string>ItsytvCore-LICENSE.txt</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>00000000000000000000004F</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000004E</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000050</key>
+		<dict>
 			<key>explicitFileType</key>
 			<string>wrapper.application</string>
 			<key>isa</key>
@@ -579,11 +735,366 @@
 			<key>sourceTree</key>
 			<string>BUILT_PRODUCTS_DIR</string>
 		</dict>
-		<key>000000000000000000000040</key>
+		<key>000000000000000000000051</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>000000000000000000000004</string>
+				<string>000000000000000000000006</string>
+				<string>000000000000000000000008</string>
+				<string>00000000000000000000000A</string>
+				<string>00000000000000000000000C</string>
+				<string>00000000000000000000000E</string>
+				<string>000000000000000000000010</string>
+				<string>000000000000000000000012</string>
+				<string>000000000000000000000014</string>
+				<string>000000000000000000000016</string>
+				<string>000000000000000000000018</string>
+				<string>00000000000000000000001A</string>
+				<string>00000000000000000000001C</string>
+				<string>00000000000000000000001E</string>
+				<string>000000000000000000000020</string>
+				<string>000000000000000000000022</string>
+				<string>000000000000000000000024</string>
+				<string>000000000000000000000026</string>
+				<string>000000000000000000000028</string>
+				<string>00000000000000000000002A</string>
+				<string>00000000000000000000002C</string>
+				<string>00000000000000000000002E</string>
+				<string>000000000000000000000030</string>
+				<string>000000000000000000000032</string>
+				<string>000000000000000000000034</string>
+				<string>000000000000000000000036</string>
+				<string>000000000000000000000038</string>
+				<string>00000000000000000000003A</string>
+				<string>00000000000000000000003C</string>
+				<string>00000000000000000000003E</string>
+				<string>000000000000000000000040</string>
+				<string>000000000000000000000042</string>
+				<string>000000000000000000000044</string>
+				<string>000000000000000000000046</string>
+				<string>000000000000000000000048</string>
+			</array>
+			<key>isa</key>
+			<string>PBXSourcesBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>000000000000000000000052</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>000000000000000000000049</string>
+			</array>
+			<key>isa</key>
+			<string>PBXFrameworksBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>000000000000000000000053</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>00000000000000000000004B</string>
+				<string>00000000000000000000004D</string>
+				<string>00000000000000000000004F</string>
+			</array>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>000000000000000000000054</key>
+		<dict>
+			<key>buildSettings</key>
+			<dict>
+				<key>ASSETCATALOG_COMPILER_APPICON_NAME</key>
+				<string>AppIcon</string>
+				<key>CODE_SIGN_ENTITLEMENTS</key>
+				<string>$(BEAM_ENTITLEMENTS)</string>
+				<key>INFOPLIST_FILE</key>
+				<string>Info.plist</string>
+				<key>LD_RUNPATH_SEARCH_PATHS</key>
+				<string>$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
+				<string>$(BEAM_ID)</string>
+				<key>PRODUCT_NAME</key>
+				<string>Beam</string>
+				<key>SWIFT_VERSION</key>
+				<string>5.0</string>
+				<key>TARGETED_DEVICE_FAMILY</key>
+				<string>1</string>
+			</dict>
+			<key>isa</key>
+			<string>XCBuildConfiguration</string>
+			<key>name</key>
+			<string>Debug</string>
+		</dict>
+		<key>000000000000000000000055</key>
+		<dict>
+			<key>buildSettings</key>
+			<dict>
+				<key>ASSETCATALOG_COMPILER_APPICON_NAME</key>
+				<string>AppIcon</string>
+				<key>CODE_SIGN_ENTITLEMENTS</key>
+				<string>$(BEAM_ENTITLEMENTS)</string>
+				<key>INFOPLIST_FILE</key>
+				<string>Info.plist</string>
+				<key>LD_RUNPATH_SEARCH_PATHS</key>
+				<string>$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
+				<string>$(BEAM_ID)</string>
+				<key>PRODUCT_NAME</key>
+				<string>Beam</string>
+				<key>SWIFT_VERSION</key>
+				<string>5.0</string>
+				<key>TARGETED_DEVICE_FAMILY</key>
+				<string>1</string>
+			</dict>
+			<key>isa</key>
+			<string>XCBuildConfiguration</string>
+			<key>name</key>
+			<string>Release</string>
+		</dict>
+		<key>000000000000000000000056</key>
+		<dict>
+			<key>buildConfigurations</key>
+			<array>
+				<string>000000000000000000000054</string>
+				<string>000000000000000000000055</string>
+			</array>
+			<key>defaultConfigurationIsVisible</key>
+			<integer>0</integer>
+			<key>defaultConfigurationName</key>
+			<string>Release</string>
+			<key>isa</key>
+			<string>XCConfigurationList</string>
+		</dict>
+		<key>000000000000000000000057</key>
+		<dict>
+			<key>buildConfigurationList</key>
+			<string>000000000000000000000056</string>
+			<key>buildPhases</key>
+			<array>
+				<string>000000000000000000000051</string>
+				<string>000000000000000000000052</string>
+				<string>000000000000000000000053</string>
+				<string>00000000000000000000006D</string>
+			</array>
+			<key>buildRules</key>
+			<array/>
+			<key>dependencies</key>
+			<array>
+				<string>00000000000000000000006B</string>
+			</array>
+			<key>isa</key>
+			<string>PBXNativeTarget</string>
+			<key>name</key>
+			<string>Beam</string>
+			<key>packageProductDependencies</key>
+			<array>
+				<string>000000000000000000000002</string>
+			</array>
+			<key>productName</key>
+			<string>Beam</string>
+			<key>productReference</key>
+			<string>000000000000000000000050</string>
+			<key>productType</key>
+			<string>com.apple.product-type.application</string>
+		</dict>
+		<key>000000000000000000000058</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Widgets/BeamWidget.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>000000000000000000000059</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000058</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000005A</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000043</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000005B</key>
+		<dict>
+			<key>fileRef</key>
+			<string>000000000000000000000045</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>00000000000000000000005C</key>
+		<dict>
+			<key>explicitFileType</key>
+			<string>wrapper.app-extension</string>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>path</key>
+			<string>BeamWidgets.appex</string>
+			<key>sourceTree</key>
+			<string>BUILT_PRODUCTS_DIR</string>
+		</dict>
+		<key>00000000000000000000005D</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array>
+				<string>000000000000000000000059</string>
+				<string>00000000000000000000005A</string>
+				<string>00000000000000000000005B</string>
+			</array>
+			<key>isa</key>
+			<string>PBXSourcesBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>00000000000000000000005E</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array/>
+			<key>isa</key>
+			<string>PBXFrameworksBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>00000000000000000000005F</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array/>
+			<key>isa</key>
+			<string>PBXResourcesBuildPhase</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+		</dict>
+		<key>000000000000000000000060</key>
+		<dict>
+			<key>buildSettings</key>
+			<dict>
+				<key>APPLICATION_EXTENSION_API_ONLY</key>
+				<string>YES</string>
+				<key>CODE_SIGN_ENTITLEMENTS</key>
+				<string>$(BEAM_ENTITLEMENTS)</string>
+				<key>INFOPLIST_FILE</key>
+				<string>Widgets/Info.plist</string>
+				<key>LD_RUNPATH_SEARCH_PATHS</key>
+				<string>$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
+				<string>$(BEAM_ID).widgets</string>
+				<key>PRODUCT_NAME</key>
+				<string>BeamWidgets</string>
+				<key>SKIP_INSTALL</key>
+				<string>YES</string>
+				<key>SWIFT_ACTIVE_COMPILATION_CONDITIONS</key>
+				<string>$(inherited) WIDGET</string>
+				<key>SWIFT_VERSION</key>
+				<string>5.0</string>
+				<key>TARGETED_DEVICE_FAMILY</key>
+				<string>1</string>
+			</dict>
+			<key>isa</key>
+			<string>XCBuildConfiguration</string>
+			<key>name</key>
+			<string>Debug</string>
+		</dict>
+		<key>000000000000000000000061</key>
+		<dict>
+			<key>buildSettings</key>
+			<dict>
+				<key>APPLICATION_EXTENSION_API_ONLY</key>
+				<string>YES</string>
+				<key>CODE_SIGN_ENTITLEMENTS</key>
+				<string>$(BEAM_ENTITLEMENTS)</string>
+				<key>INFOPLIST_FILE</key>
+				<string>Widgets/Info.plist</string>
+				<key>LD_RUNPATH_SEARCH_PATHS</key>
+				<string>$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
+				<string>$(BEAM_ID).widgets</string>
+				<key>PRODUCT_NAME</key>
+				<string>BeamWidgets</string>
+				<key>SKIP_INSTALL</key>
+				<string>YES</string>
+				<key>SWIFT_ACTIVE_COMPILATION_CONDITIONS</key>
+				<string>$(inherited) WIDGET</string>
+				<key>SWIFT_VERSION</key>
+				<string>5.0</string>
+				<key>TARGETED_DEVICE_FAMILY</key>
+				<string>1</string>
+			</dict>
+			<key>isa</key>
+			<string>XCBuildConfiguration</string>
+			<key>name</key>
+			<string>Release</string>
+		</dict>
+		<key>000000000000000000000062</key>
+		<dict>
+			<key>buildConfigurations</key>
+			<array>
+				<string>000000000000000000000060</string>
+				<string>000000000000000000000061</string>
+			</array>
+			<key>defaultConfigurationIsVisible</key>
+			<integer>0</integer>
+			<key>defaultConfigurationName</key>
+			<string>Release</string>
+			<key>isa</key>
+			<string>XCConfigurationList</string>
+		</dict>
+		<key>000000000000000000000063</key>
+		<dict>
+			<key>buildConfigurationList</key>
+			<string>000000000000000000000062</string>
+			<key>buildPhases</key>
+			<array>
+				<string>00000000000000000000005D</string>
+				<string>00000000000000000000005E</string>
+				<string>00000000000000000000005F</string>
+			</array>
+			<key>buildRules</key>
+			<array/>
+			<key>dependencies</key>
+			<array/>
+			<key>isa</key>
+			<string>PBXNativeTarget</string>
+			<key>name</key>
+			<string>BeamWidgets</string>
+			<key>packageProductDependencies</key>
+			<array/>
+			<key>productName</key>
+			<string>BeamWidgets</string>
+			<key>productReference</key>
+			<string>00000000000000000000005C</string>
+			<key>productType</key>
+			<string>com.apple.product-type.app-extension</string>
+		</dict>
+		<key>000000000000000000000064</key>
 		<dict>
 			<key>children</key>
 			<array>
-				<string>00000000000000000000003F</string>
+				<string>000000000000000000000050</string>
+				<string>00000000000000000000005C</string>
 			</array>
 			<key>isa</key>
 			<string>PBXGroup</string>
@@ -592,11 +1103,10 @@
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
-		<key>000000000000000000000041</key>
+		<key>000000000000000000000065</key>
 		<dict>
 			<key>children</key>
 			<array>
-				<string>000000000000000000000001</string>
 				<string>000000000000000000000003</string>
 				<string>000000000000000000000005</string>
 				<string>000000000000000000000007</string>
@@ -627,166 +1137,32 @@
 				<string>000000000000000000000039</string>
 				<string>00000000000000000000003B</string>
 				<string>00000000000000000000003D</string>
-				<string>000000000000000000000040</string>
+				<string>00000000000000000000003F</string>
+				<string>000000000000000000000041</string>
+				<string>000000000000000000000043</string>
+				<string>000000000000000000000045</string>
+				<string>000000000000000000000047</string>
+				<string>00000000000000000000004A</string>
+				<string>00000000000000000000004C</string>
+				<string>00000000000000000000004E</string>
+				<string>000000000000000000000058</string>
+				<string>000000000000000000000064</string>
 			</array>
 			<key>isa</key>
 			<string>PBXGroup</string>
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
-		<key>000000000000000000000042</key>
-		<dict>
-			<key>buildActionMask</key>
-			<integer>2147483647</integer>
-			<key>files</key>
-			<array>
-				<string>000000000000000000000002</string>
-				<string>000000000000000000000004</string>
-				<string>000000000000000000000006</string>
-				<string>000000000000000000000008</string>
-				<string>00000000000000000000000A</string>
-				<string>00000000000000000000000C</string>
-				<string>00000000000000000000000E</string>
-				<string>000000000000000000000010</string>
-				<string>000000000000000000000012</string>
-				<string>000000000000000000000014</string>
-				<string>000000000000000000000016</string>
-				<string>000000000000000000000018</string>
-				<string>00000000000000000000001A</string>
-				<string>00000000000000000000001C</string>
-				<string>00000000000000000000001E</string>
-				<string>000000000000000000000020</string>
-				<string>000000000000000000000022</string>
-				<string>000000000000000000000024</string>
-				<string>000000000000000000000026</string>
-				<string>000000000000000000000028</string>
-				<string>00000000000000000000002A</string>
-				<string>00000000000000000000002C</string>
-				<string>00000000000000000000002E</string>
-				<string>000000000000000000000030</string>
-				<string>000000000000000000000032</string>
-				<string>000000000000000000000034</string>
-				<string>000000000000000000000036</string>
-				<string>000000000000000000000038</string>
-			</array>
-			<key>isa</key>
-			<string>PBXSourcesBuildPhase</string>
-			<key>runOnlyForDeploymentPostprocessing</key>
-			<integer>0</integer>
-		</dict>
-		<key>000000000000000000000043</key>
-		<dict>
-			<key>buildActionMask</key>
-			<integer>2147483647</integer>
-			<key>files</key>
-			<array/>
-			<key>isa</key>
-			<string>PBXFrameworksBuildPhase</string>
-			<key>runOnlyForDeploymentPostprocessing</key>
-			<integer>0</integer>
-		</dict>
-		<key>000000000000000000000044</key>
-		<dict>
-			<key>buildActionMask</key>
-			<integer>2147483647</integer>
-			<key>files</key>
-			<array>
-				<string>00000000000000000000003A</string>
-				<string>00000000000000000000003C</string>
-				<string>00000000000000000000003E</string>
-			</array>
-			<key>isa</key>
-			<string>PBXResourcesBuildPhase</string>
-			<key>runOnlyForDeploymentPostprocessing</key>
-			<integer>0</integer>
-		</dict>
-		<key>000000000000000000000045</key>
+		<key>000000000000000000000066</key>
 		<dict>
 			<key>buildSettings</key>
 			<dict>
-				<key>INFOPLIST_FILE</key>
-				<string>Info.plist</string>
-				<key>LD_RUNPATH_SEARCH_PATHS</key>
-				<string>$(inherited) @executable_path/Frameworks</string>
-				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
+				<key>BEAM_ENTITLEMENTS</key>
+				<string>Beam.entitlements</string>
+				<key>BEAM_GROUP</key>
+				<string>group.$(BEAM_ID)</string>
+				<key>BEAM_ID</key>
 				<string>local.beam.xiaomiremote</string>
-				<key>PRODUCT_NAME</key>
-				<string>Beam</string>
-				<key>SWIFT_VERSION</key>
-				<string>5.0</string>
-				<key>TARGETED_DEVICE_FAMILY</key>
-				<string>1</string>
-			</dict>
-			<key>isa</key>
-			<string>XCBuildConfiguration</string>
-			<key>name</key>
-			<string>Debug</string>
-		</dict>
-		<key>000000000000000000000046</key>
-		<dict>
-			<key>buildSettings</key>
-			<dict>
-				<key>INFOPLIST_FILE</key>
-				<string>Info.plist</string>
-				<key>LD_RUNPATH_SEARCH_PATHS</key>
-				<string>$(inherited) @executable_path/Frameworks</string>
-				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
-				<string>local.beam.xiaomiremote</string>
-				<key>PRODUCT_NAME</key>
-				<string>Beam</string>
-				<key>SWIFT_VERSION</key>
-				<string>5.0</string>
-				<key>TARGETED_DEVICE_FAMILY</key>
-				<string>1</string>
-			</dict>
-			<key>isa</key>
-			<string>XCBuildConfiguration</string>
-			<key>name</key>
-			<string>Release</string>
-		</dict>
-		<key>000000000000000000000047</key>
-		<dict>
-			<key>buildConfigurations</key>
-			<array>
-				<string>000000000000000000000045</string>
-				<string>000000000000000000000046</string>
-			</array>
-			<key>defaultConfigurationIsVisible</key>
-			<integer>0</integer>
-			<key>defaultConfigurationName</key>
-			<string>Release</string>
-			<key>isa</key>
-			<string>XCConfigurationList</string>
-		</dict>
-		<key>000000000000000000000048</key>
-		<dict>
-			<key>buildConfigurationList</key>
-			<string>000000000000000000000047</string>
-			<key>buildPhases</key>
-			<array>
-				<string>000000000000000000000042</string>
-				<string>000000000000000000000043</string>
-				<string>000000000000000000000044</string>
-			</array>
-			<key>buildRules</key>
-			<array/>
-			<key>dependencies</key>
-			<array/>
-			<key>isa</key>
-			<string>PBXNativeTarget</string>
-			<key>name</key>
-			<string>Beam</string>
-			<key>productName</key>
-			<string>Beam</string>
-			<key>productReference</key>
-			<string>00000000000000000000003F</string>
-			<key>productType</key>
-			<string>com.apple.product-type.application</string>
-		</dict>
-		<key>000000000000000000000049</key>
-		<dict>
-			<key>buildSettings</key>
-			<dict>
 				<key>CLANG_ENABLE_MODULES</key>
 				<string>YES</string>
 				<key>IPHONEOS_DEPLOYMENT_TARGET</key>
@@ -799,10 +1175,16 @@
 			<key>name</key>
 			<string>Debug</string>
 		</dict>
-		<key>00000000000000000000004A</key>
+		<key>000000000000000000000067</key>
 		<dict>
 			<key>buildSettings</key>
 			<dict>
+				<key>BEAM_ENTITLEMENTS</key>
+				<string>Beam.entitlements</string>
+				<key>BEAM_GROUP</key>
+				<string>group.$(BEAM_ID)</string>
+				<key>BEAM_ID</key>
+				<string>local.beam.xiaomiremote</string>
 				<key>CLANG_ENABLE_MODULES</key>
 				<string>YES</string>
 				<key>IPHONEOS_DEPLOYMENT_TARGET</key>
@@ -815,12 +1197,12 @@
 			<key>name</key>
 			<string>Release</string>
 		</dict>
-		<key>00000000000000000000004B</key>
+		<key>000000000000000000000068</key>
 		<dict>
 			<key>buildConfigurations</key>
 			<array>
-				<string>000000000000000000000049</string>
-				<string>00000000000000000000004A</string>
+				<string>000000000000000000000066</string>
+				<string>000000000000000000000067</string>
 			</array>
 			<key>defaultConfigurationIsVisible</key>
 			<integer>0</integer>
@@ -829,10 +1211,10 @@
 			<key>isa</key>
 			<string>XCConfigurationList</string>
 		</dict>
-		<key>00000000000000000000004C</key>
+		<key>000000000000000000000069</key>
 		<dict>
 			<key>buildConfigurationList</key>
-			<string>00000000000000000000004B</string>
+			<string>000000000000000000000068</string>
 			<key>compatibilityVersion</key>
 			<string>Xcode 14.0</string>
 			<key>developmentRegion</key>
@@ -845,20 +1227,80 @@
 				<string>Base</string>
 			</array>
 			<key>mainGroup</key>
-			<string>000000000000000000000041</string>
+			<string>000000000000000000000065</string>
+			<key>packageReferences</key>
+			<array>
+				<string>000000000000000000000001</string>
+			</array>
 			<key>productRefGroup</key>
-			<string>000000000000000000000040</string>
+			<string>000000000000000000000064</string>
 			<key>projectDirPath</key>
 			<string></string>
 			<key>projectRoot</key>
 			<string></string>
 			<key>targets</key>
 			<array>
-				<string>000000000000000000000048</string>
+				<string>000000000000000000000057</string>
+				<string>000000000000000000000063</string>
 			</array>
+		</dict>
+		<key>00000000000000000000006A</key>
+		<dict>
+			<key>containerPortal</key>
+			<string>000000000000000000000069</string>
+			<key>isa</key>
+			<string>PBXContainerItemProxy</string>
+			<key>proxyType</key>
+			<integer>1</integer>
+			<key>remoteGlobalIDString</key>
+			<string>000000000000000000000063</string>
+			<key>remoteInfo</key>
+			<string>BeamWidgets</string>
+		</dict>
+		<key>00000000000000000000006B</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXTargetDependency</string>
+			<key>target</key>
+			<string>000000000000000000000063</string>
+			<key>targetProxy</key>
+			<string>00000000000000000000006A</string>
+		</dict>
+		<key>00000000000000000000006C</key>
+		<dict>
+			<key>fileRef</key>
+			<string>00000000000000000000005C</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>settings</key>
+			<dict>
+				<key>ATTRIBUTES</key>
+				<array>
+					<string>RemoveHeadersOnCopy</string>
+				</array>
+			</dict>
+		</dict>
+		<key>00000000000000000000006D</key>
+		<dict>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>dstPath</key>
+			<string></string>
+			<key>dstSubfolderSpec</key>
+			<integer>13</integer>
+			<key>files</key>
+			<array>
+				<string>00000000000000000000006C</string>
+			</array>
+			<key>isa</key>
+			<string>PBXCopyFilesBuildPhase</string>
+			<key>name</key>
+			<string>Embed App Extensions</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
 		</dict>
 	</dict>
 	<key>rootObject</key>
-	<string>00000000000000000000004C</string>
+	<string>000000000000000000000069</string>
 </dict>
 </plist>

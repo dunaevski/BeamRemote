@@ -1,0 +1,253 @@
+import SwiftUI
+import WidgetKit
+import ItsytvCore
+
+@MainActor final class Home:ObservableObject {
+    static let shared=Home()
+    @Published var house:House { didSet { persist() } }
+    @Published var status="Настройте подключение"
+    @Published var volume=""
+    @Published var apps=[Tile]()
+    @Published var current=""
+    @Published var nearby=[String:String]()
+    @Published var ready=false
+    @Published var appleDevices=[AppleTVDevice]()
+    @Published var applePairing=false
+    @Published var warning=""
+    @Published var loading=false
+    private let finder=Discovery()
+    private let tv=AppleTVManager()
+    private var timer:Task<Void,Never>?
+    private var epoch=0
+    private var widgetData=[UUID:Snapshot]()
+    private var commandQueue:Task<Void,Never>?
+    var d:Device {house.selected}
+    var room:Room {house.current}
+    var sources:[Device] { Self.inputs(room) }
+    static func inputs(_ room:Room)->[Device] {
+        guard let device=room.active else{return []}
+        let receiver=device.kind == .projector ? device.id:device.receiver
+        guard let receiver else{return []}
+        return room.devices.filter{$0.receiver==receiver && $0.input>0}.sorted{$0.input<$1.input}
+    }
+    var tiles:[Tile] {
+        var seen=Set<String>()
+        return (d.favorites + apps + d.recent).filter{seen.insert($0.id).inserted}
+    }
+    var visible:[Tile] {tiles.filter{!d.hidden.contains($0.id)}}
+    private init(){
+        let cached=UserDefaults.standard.data(forKey:"house2") ?? (try? Vault.read("house2"))
+        if let cached,let h=try? JSONDecoder().decode(House.self,from:cached),h.valid {house=h}
+        else {house=House.migrated()}
+        for s in Snapshot.rooms {widgetData[s.id]=s}
+        finder.found = { [weak self] type,name,ip in
+            guard let self else{return}
+            let key=type+"|"+name
+            self.nearby[key]=ip
+            let devices=self.house.rooms.flatMap(\.devices)
+            for device in devices where device.service==key && device.host != ip {
+                self.house.edit(device.id){$0.host=ip}
+                if self.d.id==device.id {self.connect()}
+            }
+        }
+        persist()
+    }
+    private func persist(){
+        guard house.valid,let data=try? JSONEncoder().encode(house) else{return}
+        UserDefaults.standard.set(data,forKey:"house2")
+        do {try Vault.write(data,"house2")} catch {warning=error.localizedDescription}
+    }
+    func snapshot(_ online:Bool=false){
+        guard let prefs=Snapshot.shared else{return}
+        let list=house.rooms.compactMap { r -> Snapshot? in
+            guard let device=r.active else{return nil}
+            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",favorites:device.favorites.filter{!device.hidden.contains($0.id)},sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector)
+            if r.id==room.id {
+                s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
+                if s.status.isEmpty {s.status=status}
+                s.updated=Date()
+            } else if let old=widgetData[r.id],old.device==device.name {s.status=old.status;s.updated=old.updated}
+            widgetData[r.id]=s
+            return s
+        }
+        prefs.set(try? JSONEncoder().encode(list),forKey:"snapshots")
+        prefs.set(room.id.uuidString,forKey:"lastRoom")
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+    func select(_ id:UUID){
+        house.select(id);connect()
+    }
+    func edit(_ op:(inout Device)->Void) {
+        let id=d.id;house.edit(id,op)
+    }
+    func disconnect(){
+        epoch += 1; timer?.cancel();timer=nil;commandQueue?.cancel();commandQueue=nil
+        Stick.shared.stop();tv.disconnect();tv.stopScanning();finder.stop()
+        applePairing=false;ready=false;loading=false
+    }
+    func connect(pair:Bool=false){
+        disconnect()
+        let token=epoch, device=d
+        apps=[];volume="";current="";appleDevices=[];nearby=[:]
+        status="Подключение…"
+        finder.start()
+        if device.kind == .apple {
+            tv.startScanning()
+            watch(token)
+            return
+        }
+        guard validIP(device.host) else{status="Укажите IP в настройках";snapshot();return}
+        switch device.kind {
+        case .projector:
+            project("list");readVolume()
+        case .stick:
+            Stick.shared.onState = { [weak self] host,pkg,n,maxLevel in
+                guard let self,token==self.epoch,host==self.d.host else{return}
+                if let n,let maxLevel {self.volume="\(n)/\(maxLevel)"}
+                if let pkg,!pkg.isEmpty {
+                    let item=self.apps.first{$0.id==pkg} ?? Tile(Shortcut.observed(pkg).name,pkg)
+                    self.current=item.name
+                    if self.d.recent.first?.id != pkg {
+                        self.edit { $0.recent.removeAll{$0.id==pkg};$0.recent.insert(item,at:0);$0.recent=Array($0.recent.prefix(30)) }
+                    }
+                }
+                self.snapshot(true)
+            }
+            Stick.shared.start(device.host,pair){[weak self] info in
+                guard let self,token==self.epoch else{return}
+                self.status=info;self.ready=Stick.shared.connected(device.host);self.snapshot(self.ready)
+            }
+            if (try? Vault.read(device.id.uuidString)) != nil {helper("list")}
+        case .ya:
+            helper("list");watch(token)
+        default: break
+        }
+    }
+    func watch(_ token:Int){
+        timer=Task { [weak self] in
+            var attempt=false
+            while !Task.isCancelled {
+                guard let self,self.epoch==token else{return}
+                if self.d.kind == .apple {
+                    self.appleDevices=self.tv.discoveredDevices
+                    self.applePairing=self.tv.connectionStatus == .pairing
+                    self.ready=self.tv.connectionStatus == .connected
+                    switch self.tv.connectionStatus {
+                    case .disconnected:
+                        self.status="Выберите Apple TV в настройках"
+                        if !attempt,let item=self.appleDevices.first(where:{$0.id==self.d.appleID}){
+                            attempt=true;self.tv.connect(to:item)
+                        }
+                    case .connecting:self.status="Подключение…"
+                    case .localNetworkDenied:self.status="Разрешите локальную сеть"
+                    case .error(let error):self.status=error
+                    case .pairing:self.status="Введите PIN в настройках"
+                    case .connected:
+                        self.status="Подключено"
+                        let list=self.tv.installedApps.map{Tile($0.name,$0.bundleID)}
+                        if self.apps != list {self.apps=list}
+                        let active=self.tv.mrpManager.activeAppBundleID
+                        self.current=list.first{$0.id==active}?.name ?? active ?? ""
+                    }
+                } else if self.d.kind == .ya && self.ready {self.helper("status")}
+                if self.widgetData[self.room.id]?.status != (self.current.isEmpty ? self.status:self.current) {self.snapshot(self.ready)}
+                try? await Task.sleep(nanoseconds:self.d.kind == .apple ? 1_000_000_000:15_000_000_000)
+            }
+        }
+    }
+    func apple(_ item:AppleTVDevice){
+        edit{$0.appleID=item.id};tv.connect(to:item)
+    }
+    func pin(_ text:String){
+        if d.kind == .apple {tv.submitPIN(text)}
+        else {Stick.shared.code(text.uppercased(),d.host)}
+    }
+    func readVolume(){
+        let token=epoch
+        Xiaomi.shared.volume(d.host){n in
+            guard token==self.epoch else{return}
+            self.volume=n.map{String($0)} ?? ""; self.snapshot(self.ready)
+        }
+    }
+    func project(_ cmd:String,launch:Bool=false){
+        let token=epoch
+        if cmd=="list"{loading=true}
+        Xiaomi.shared.request(d.host,cmd,launch){info,list in
+            guard self.epoch==token else{return}
+            if cmd=="list"{self.loading=false}
+            if let list {self.apps=list}
+            self.ready=list != nil || info=="Проектор · запрос отправлен"
+            self.status=self.ready ? "Подключено":info
+            if cmd.hasPrefix("volume"){self.readVolume()}
+            self.snapshot(self.ready)
+        }
+    }
+    func input(_ id:UUID) {
+        let token=epoch
+        guard let item=sources.first(where:{$0.id==id}),let p=room.devices.first(where:{$0.id==item.receiver}),validIP(p.host) else{status="Проверьте адрес проектора";return}
+        Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){info,_ in
+            guard token==self.epoch else{return}
+            if info=="Проектор · запрос отправлен" {self.select(item.kind == .console ? p.id:item.id)}
+            else {self.status=info}
+        }
+    }
+    func helper(_ cmd:String,_ pkg:String=""){
+        let device=d,token=epoch,previous=commandQueue
+        if cmd=="list"{loading=true}
+        commandQueue=Task {
+            await previous?.value
+            guard token==epoch,!Task.isCancelled else{return}
+            defer {if token==epoch && cmd=="list"{loading=false}}
+            do {
+                guard let code=try Vault.read(device.id.uuidString) else{status="Укажите код Beam TV";return}
+                let response=try await BridgeClient.send(device.host,code,cmd,pkg)
+                guard token==epoch else{return}
+                if let list=response.apps {apps=list.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}}
+                if device.kind == .ya {
+                    status="Подключено";ready=true
+                    if let n=response.volume,let max=response.maximum{volume="\(n)/\(max)"}
+                    current=apps.first{$0.id==response.current}?.name ?? ""
+                }
+                snapshot(ready)
+            } catch {
+                guard token==epoch else{return}
+                status=(error as NSError).domain=="BeamTV" ? error.localizedDescription:"Проверьте Beam TV, IP и код"
+                if device.kind == .ya && (error as NSError).domain != "BeamTV"{ready=false}
+                snapshot()
+            }
+        }
+    }
+    func press(_ cmd:String){
+        switch d.kind {
+        case .projector:project(cmd)
+        case .ya:helper(cmd)
+        case .stick:
+            if !Stick.shared.send(cmd,d.host){status="Подключите стик"}
+        case .apple:
+            let buttons:[String:CompanionButton]=["up":.up,"down":.down,"left":.left,"right":.right,"enter":.select,"menu":.menu,"back":.menu,"home":.home,"play":.playPause,"power":.sleep,"wake":.wake,"volumeup":.volumeUp,"volumedown":.volumeDown]
+            if ready,let button=buttons[cmd]{tv.pressButton(button)}else{status="Подключите Apple TV"}
+        case .console:break
+        }
+    }
+    func reload(){
+        switch d.kind {
+        case .apple:tv.fetchApps()
+        case .projector:project("list")
+        case .stick where (try? Vault.read(d.id.uuidString)) == nil:press("apps")
+        default:helper("list")
+        }
+    }
+    func launch(_ item:Tile){
+        switch d.kind {
+        case .apple:tv.launchApp(bundleID:item.id)
+        case .projector:project(item.id,launch:true)
+        case .stick:
+            let links=["com.google.android.youtube.tv":"https://www.youtube.com/","com.netflix.ninja":"https://www.netflix.com/title","com.spotify.tv.android":"https://open.spotify.com/"]
+            if item.id.hasPrefix("https://") || links[item.id] != nil {press(links[item.id] ?? item.id)}
+            else if (try? Vault.read(d.id.uuidString)) != nil {helper("launch",item.id)}
+            else {press("market://details?id="+item.id)}
+        case .ya:helper("launch",item.id)
+        default:break
+        }
+    }
+}

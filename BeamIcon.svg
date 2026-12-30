@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+ <linearGradient id="night" x2="0.8" y2="1"><stop stop-color="#13305a"/><stop offset="1" stop-color="#080d21"/></linearGradient>
+ <linearGradient id="beam" x1="0.05" y1="0.95" x2="0.75" y2="0"><stop stop-color="#efffff"/><stop offset=".46" stop-color="#56ffdd"/><stop offset="1" stop-color="#0994ff"/></linearGradient>
+ <linearGradient id="metal" x1=".2" y1="0" x2=".8" y2=".95"><stop stop-color="white"/><stop offset="1" stop-color="#abc6f7"/></linearGradient>
+ <radialGradient id="glow"><stop stop-color="#00b6ff" stop-opacity=".36"/><stop offset="1" stop-color="#0b214d" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#night)"/>
+<circle cx="605" cy="410" r="525" fill="url(#glow)"/>
+<g transform="rotate(32 512 512)">
+ <path d="M470 399 L260 264 Q230 242 261 219 Q512 48 763 219 Q794 242 764 264 L554 399Z" fill="url(#beam)"/>
+ <rect x="368" y="406" width="288" height="502" rx="137" fill="#060f27" opacity=".4"/>
+ <rect x="368" y="390" width="288" height="502" rx="137" fill="url(#metal)"/>
+ <circle cx="512" cy="535" r="106" fill="#11213f"/>
+ <circle cx="512" cy="535" r="50" fill="url(#beam)"/>
+ <rect x="439" y="686" width="146" height="42" rx="21" fill="#172949"/>
+ <circle cx="512" cy="800" r="25" fill="#172949"/>
+</g></svg>

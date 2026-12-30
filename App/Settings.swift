@@ -1,0 +1,265 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import ItsytvCore
+
+struct SettingsScreen:View {
+    @ObservedObject var home:Home
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft:Device?
+    @State private var roomName=""
+    @State private var newRoom=false
+    @State private var rename:UUID?
+    @State private var firstKind=Kind.ya
+    @State private var pin=""
+    @State private var removeRoom:UUID?
+    @State private var confirmRemove=false
+    var body:some View {
+        NavigationStack {
+            List {
+                Section(home.d.name){
+                    Text(home.status)
+                    Button("Настроить устройство"){draft=home.d}
+                    Button("Подключить заново"){home.connect()}
+                    if home.d.kind == .apple {
+                        ForEach(home.appleDevices){tv in
+                            Button(tv.name){home.apple(tv)}
+                        }
+                        if home.appleDevices.isEmpty {Text("Поиск Apple TV в локальной сети…").font(.footnote)}
+                    }
+                    if home.d.kind == .stick {Button("Новое сопряжение"){pin="";home.connect(pair:true)}}
+                    if home.d.kind == .stick || home.applePairing {
+                        TextField("Код с экрана ТВ",text:$pin).keyboardType(.asciiCapable).autocorrectionDisabled().textInputAutocapitalization(.characters)
+                        Button("Отправить код"){home.pin(pin);pin=""}
+                            .disabled(home.d.kind == .apple ? (pin.count != 4 || !pin.allSatisfy{$0.isNumber}):(pin.utf8.count != 6 || !pin.allSatisfy{$0.isHexDigit}))
+                    }
+                }
+                ForEach(home.house.rooms){r in
+                    Section {
+                        ForEach(r.devices){item in
+                            HStack{
+                                Button {if item.kind == .console{draft=item}else{home.select(item.id);pin=""}}label:{
+                                    Label(item.name,systemImage:item.kind.symbol).foregroundStyle(Color.primary)
+                                    if item.id==home.d.id {Image(systemName:"checkmark")}
+                                }.buttonStyle(.borderless)
+                                Spacer()
+                                Button {draft=item}label:{Image(systemName:"info.circle").frame(width:44,height:44)}.buttonStyle(.borderless).accessibilityLabel("Изменить "+item.name)
+                            }
+                        }
+                        if r.id==home.room.id {
+                            Menu("Добавить устройство"){
+                                ForEach(Kind.allCases){ k in Button(k.title){draft=Device(k)} }
+                            }
+                        }
+                    } header:{
+                        HStack{
+                            Text(r.name); Spacer()
+                            Menu {
+                                Button("Переименовать"){roomName=r.name;rename=r.id;newRoom=true}
+                                if home.house.rooms.count>1 {
+                                    Button("Удалить комнату",role:.destructive){removeRoom=r.id;confirmRemove=true}
+                                }
+                            }label:{Image(systemName:"ellipsis.circle").frame(width:44,height:44)}
+                        }
+                    }
+                }
+                Button("Добавить комнату"){roomName="";rename=nil;newRoom=true}
+                Section {
+                    NavigationLink("Вид пульта и избранное"){LayoutEditor(home:home)}
+                    NavigationLink("Резервная копия"){BackupScreen(home:home)}
+                } footer:{
+                    Text(Snapshot.shared==nil ? "Виджеты с данными комнат требуют App Groups. Доступен запуск последнего пульта при наличии расширения.":"Виджеты показывают последнее известное состояние комнаты.")
+                }
+            }
+            .navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
+            .toolbar{Button("Готово"){dismiss()}}
+            .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
+            .sheet(isPresented:$newRoom){
+                NavigationStack{
+                    Form{
+                        TextField("Название комнаты",text:$roomName)
+                        if rename==nil {
+                            Picker("Первое устройство",selection:$firstKind){ForEach(Kind.allCases.filter{$0 != .console}){k in Text(k.title).tag(k)}}
+                        }
+                    }.navigationTitle("Комната")
+                    .toolbar{
+                        Button("Сохранить"){
+                            if let id=rename,let i=home.house.rooms.firstIndex(where:{$0.id==id}) {
+                                home.house.rooms[i].name=roomName;home.snapshot(home.ready)
+                            } else {
+                                let d=Device(firstKind)
+                                home.house.rooms.append(Room(name:roomName,devices:[d]))
+                                home.select(d.id)
+                            }
+                            newRoom=false
+                        }.disabled(roomName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                }.presentationDetents([.medium])
+            }
+            .confirmationDialog("Удалить комнату вместе с устройствами?",isPresented:$confirmRemove,titleVisibility:.visible){
+                Button("Удалить",role:.destructive){
+                    var h=home.house
+                    h.rooms.removeAll{$0.id==removeRoom}
+                    if h.roomID==removeRoom {h.roomID=h.rooms[0].id}
+                    home.house=h;home.connect()
+                }
+            }
+        }
+    }
+}
+
+struct DeviceEditor:View {
+    @ObservedObject var home:Home
+    @State var value:Device
+    @State private var code=""
+    @State private var error=""
+    @State private var deleting=false
+    @State private var forget=false
+    @Environment(\.dismiss) var dismiss
+    var index:Int { home.house.rooms.firstIndex{$0.devices.contains{ $0.id==value.id }} ?? home.house.rooms.firstIndex{$0.id==home.room.id} ?? 0 }
+    var room:Room { home.house.rooms[index] }
+    var exists:Bool {room.devices.contains{$0.id==value.id}}
+    var body:some View {
+        NavigationStack{
+            Form{
+                Section(room.name){
+                    TextField("Название",text:$value.name)
+                    if value.kind != .apple && value.kind != .console {
+                        TextField("Локальный IPv4",text:$value.host).keyboardType(.decimalPad)
+                            .onChange(of:value.host){_,ip in if home.nearby[value.service] != ip {value.service=""}}
+                        ForEach(home.nearby.keys.sorted().filter(matches),id:\.self){key in
+                            Button((key.split(separator:"|").last.map(String.init) ?? key)+" · "+(home.nearby[key] ?? "")){
+                                value.host=home.nearby[key] ?? "";value.service=key
+                            }
+                        }
+                    }
+                    if value.kind == .apple {Text("Сохраните устройство и выберите Apple TV в списке обнаруженных устройств.").font(.footnote)}
+                }
+                if value.helper {
+                    Section {
+                        SecureField("Код из Beam TV",text:$code).textInputAutocapitalization(.characters).autocorrectionDisabled()
+                        if (try? Vault.read(value.id.uuidString)) != nil {Toggle("Удалить сохранённый код",isOn:$forget)}
+                    } header:{Text("Beam TV")} footer:{
+                        Text("Откройте Beam TV на телевизоре и введите 32 символа. Для стика это дополнение к обычному сопряжению, для Яндекс ТВ — основной способ подключения.")
+                    }
+                }
+                if value.kind != .projector {
+                    Section("Вход проектора"){
+                        Picker("Проектор",selection:$value.receiver){
+                            Text("Независимо").tag(nil as UUID?)
+                            ForEach(room.devices.filter{$0.kind == .projector}){d in Text(d.name).tag(Optional(d.id))}
+                        }
+                        if value.receiver != nil {
+                            Picker("HDMI",selection:$value.input){ForEach(1...3,id:\.self){n in Text("HDMI \(n)").tag(n)}}
+                        }
+                    }.onChange(of:value.receiver){_,id in value.input=id==nil ? 0:max(1,value.input)}
+                }
+                if !error.isEmpty {Text(error).foregroundStyle(.red)}
+                if exists {Button("Удалить устройство",role:.destructive){deleting=true}}
+            }
+            .confirmationDialog("Удалить устройство?",isPresented:$deleting,titleVisibility:.visible){
+                Button("Удалить",role:.destructive){
+                    var h=home.house
+                    h.rooms[index].devices.removeAll{$0.id==value.id}
+                    for i in h.rooms[index].devices.indices where h.rooms[index].devices[i].receiver==value.id {
+                        h.rooms[index].devices[i].input=0;h.rooms[index].devices[i].receiver=nil
+                    }
+                    guard h.valid else{error="Добавьте другое устройство или удалите комнату";return}
+                    home.house=h;home.connect();dismiss()
+                }
+            }
+            .navigationTitle(value.kind.title).navigationBarTitleDisplayMode(.inline)
+            .toolbar{
+                ToolbarItem(placement:.cancellationAction){Button("Отмена"){dismiss()}}
+                ToolbarItem(placement:.confirmationAction){Button("Сохранить"){save()}}
+            }
+        }
+    }
+    func matches(_ key:String)->Bool {
+        if value.kind == .projector{return key.hasPrefix("_mitv.")}
+        return key.hasPrefix("_beamtv.") || (value.kind == .stick && key.hasPrefix("_androidtvremote2."))
+    }
+    func save(){
+        guard !value.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,value.host.isEmpty || validIP(value.host) else{error="Проверьте название и IPv4";return}
+        if value.kind == .console && value.receiver==nil {error="Для Switch нужен вход проектора";return}
+        var h=home.house
+        if exists {h.edit(value.id){$0=value}} else {h.rooms[index].devices.append(value)}
+        guard h.valid else {error="Этот HDMI уже занят. Выберите другой вход.";return}
+        do {
+            if !code.isEmpty {
+                guard let bytes=BridgeClient.parse(code) else{error="Нужно 32 символа 0–9 и A–F";return}
+                try Vault.write(bytes,value.id.uuidString)
+            } else if forget {Vault.remove(value.id.uuidString)}
+        } catch {self.error=error.localizedDescription;return}
+        h.select(value.id);home.house=h;home.connect();dismiss()
+    }
+}
+
+struct LayoutEditor:View {
+    @ObservedObject var home:Home
+    var body:some View {
+        List {
+            Section(home.d.name){
+                ForEach(home.d.sections,id:\.self){s in
+                    Toggle(s,isOn:Binding(get:{!home.d.disabled.contains(s)},set:{show in
+                        home.edit{d in if show{d.disabled.remove(s)}else{d.disabled.insert(s)}}
+                    }))
+                }.onMove{a,b in home.edit{$0.sections.move(fromOffsets:a,toOffset:b)}}
+            }
+            Section("Избранное"){
+                ForEach(home.d.favorites){tile in Text(tile.name)}
+                    .onMove{a,b in home.edit{$0.favorites.move(fromOffsets:a,toOffset:b)}}
+                    .onDelete{a in home.edit{$0.favorites.remove(atOffsets:a)}}
+            }
+        }.toolbar{EditButton()}.navigationTitle("Вид пульта").onDisappear{home.snapshot(home.ready)}
+    }
+}
+
+struct Archive:FileDocument {
+    static var readableContentTypes:[UTType]{[.data]}
+    var data:Data
+    init(_ data:Data){self.data=data}
+    init(configuration:ReadConfiguration)throws{data=configuration.file.regularFileContents ?? Data()}
+    func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper {FileWrapper(regularFileWithContents:data)}
+}
+struct BackupScreen:View {
+    @ObservedObject var home:Home
+    @State private var password=""
+    @State private var document:Archive?
+    @State private var exporting=false
+    @State private var importing=false
+    @State private var message=""
+    @State private var pending:Backup?
+    @State private var confirm=false
+    var body:some View {
+        Form{
+            Section {
+                SecureField("Пароль от 10 символов",text:$password)
+                Button("Создать копию"){
+                    do {document=Archive(try Backup(home.house).seal(password));exporting=true}
+                    catch {message=error.localizedDescription}
+                }.disabled(password.count<10)
+                Button("Восстановить из файла"){importing=true}.disabled(password.count<10)
+            }footer:{Text("Сохраните файл в «Файлы» до удаления Beam. Он содержит адреса, настройки и ключи подключений. При утере пароля восстановить его нельзя.")}
+            Text(message)
+        }.navigationTitle("Резервная копия")
+        .fileExporter(isPresented:$exporting,document:document,contentType:.data,defaultFilename:"Beam.beam"){result in
+            do {_=try result.get();message="Копия сохранена";password=""}catch{message=error.localizedDescription}
+        }
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.data]){ result in
+            do{
+                let url=try result.get()
+                let scoped=url.startAccessingSecurityScopedResource()
+                defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+                guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)<16_000_000 else{throw TVIdentity.failure}
+                pending=try Backup.open(Data(contentsOf:url),password);confirm=true
+            } catch {message="Не удалось открыть копию. Проверьте пароль и файл."}
+        }
+        .confirmationDialog("Заменить текущие комнаты и сопряжения?",isPresented:$confirm,titleVisibility:.visible){
+            Button("Восстановить",role:.destructive){
+                guard let b=pending else{return}
+                do {home.disconnect();try b.restore();home.house=b.house;home.connect();password="";pending=nil;message="Восстановлено"}
+                catch{message=error.localizedDescription;home.connect()}
+            }
+        }
+    }
+}

@@ -40,6 +40,7 @@ struct Device:Identifiable,Codable,Hashable {
     var favorites:[Tile] = []
     var adbIcons:Bool?
     var adbPort:UInt16?
+    var projectorADB:Bool {kind == .projector && (adbPort ?? 0)>0}
     var usesADB:Bool {kind == .stick && (adbPort ?? 0)>0}
     var appOrder:[String]?
     func orderedApps(_ catalog:[Tile])->[Tile] {
@@ -48,6 +49,12 @@ struct Device:Identifiable,Codable,Hashable {
         var ids=Set<String>()
         let order=(appOrder ?? []) + (favorites + catalog + recent).map(\.id)
         return order.compactMap{ids.insert($0).inserted ? byID[$0]:nil}
+    }
+    func remoteTiles(_ ordered:[Tile])->[Tile] {
+        let pinned=Set(favorites.map(\.id))
+        let visible=ordered.filter{!hidden.contains($0.id)}
+        let starred=visible.filter{pinned.contains($0.id)}
+        return starred.isEmpty ? visible:starred
     }
     var orderedFavorites:[Tile] {
         let pinned=Set(favorites.map(\.id)).subtracting(hidden)

@@ -33,7 +33,9 @@ import ItsytvCore
     @Published var appleDevices=[AppleTVDevice]()
     @Published var applePairing=false
     @Published var showLibrary=false
-    @Published var manualSource:Device?
+    @Published var sourceNotice=""
+    private var wakeAfterSwitch:UUID?
+    private var projectorClient:StickADB?
     private var switching=UUID()
     private var projectorGesture=false
     @Published var warning=""
@@ -45,7 +47,8 @@ import ItsytvCore
     private var widgetData=[UUID:Snapshot]()
     @Published var adbStatus=""
     private var adb:StickADB?
-    private(set) var stickIcons=[String:Data]()
+    @Published private(set) var artRevision=""
+    private(set) var appImages=[String:Data]()
     private var components=[String:String]()
     private var commandQueue:Task<Void,Never>?
     var d:Device {house.selected}
@@ -82,7 +85,7 @@ import ItsytvCore
             else{self.warning=info}
         }
     }
-    var visible:[Tile] {tiles.filter{!d.hidden.contains($0.id)}}
+    var visible:[Tile] {d.remoteTiles(tiles)}
     private init(){
         let cached=UserDefaults.standard.data(forKey:"house2") ?? (try? Vault.read("house2"))
         if let cached,let h=try? JSONDecoder().decode(House.self,from:cached),h.valid {house=h}
@@ -130,8 +133,10 @@ import ItsytvCore
     }
     func disconnect(){
         endHold()
+        sourceNotice="";wakeAfterSwitch=nil;switching=UUID()
+        projectorClient?.cancel();projectorClient=nil
         epoch += 1; timer?.cancel();timer=nil;commandQueue?.cancel();commandQueue=nil
-        adb?.cancel();adb=nil;adbStatus="";components=[:];stickIcons=[:]
+        adb?.cancel();adb=nil;adbStatus="";components=[:];appImages=[:];artRevision=""
         Stick.shared.stop();tv.disconnect();tv.stopScanning();finder.stop()
         applePairing=false;ready=false;loading=false
     }
@@ -197,6 +202,10 @@ import ItsytvCore
                     case .pairing:self.status="Введите PIN в настройках"
                     case .connected:
                         self.status="Подключено"
+                        if self.wakeAfterSwitch==self.d.id {
+                            self.wakeAfterSwitch=nil
+                            self.tv.pressButton(.wake)
+                        }
                         let list=self.tv.installedApps.map{Tile($0.name,$0.bundleID)}
                         if self.apps != list {self.apps=list}
                         let now=self.tv.mrpManager.nowPlaying
@@ -236,37 +245,75 @@ import ItsytvCore
         Xiaomi.shared.request(d.host,cmd,launch){info,list in
             guard self.epoch==token else{return}
             if cmd=="list"{self.loading=false}
-            if let list {self.apps=list}
+            if let list {
+                self.apps=list
+                if self.d.projectorADB && self.d.adbIcons==true {self.projectorCovers()}
+            }
             self.ready=list != nil || info=="Проектор · запрос отправлен"
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
             self.snapshot(self.ready)
         }
     }
-    func input(_ id:UUID) {
-        let token=epoch
-        guard let r=house.rooms.first(where:{$0.devices.contains{$0.id==id}}),
-              let item=r.devices.first(where:{$0.id==id && $0.input>0}),
-              let p=r.devices.first(where:{$0.id==item.receiver && $0.kind == .projector}),validIP(p.host) else{warning="Проверьте адрес проектора";return}
-        let request=UUID()
-        switching=request
-        Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){info,_ in
-            guard token==self.epoch,self.switching==request else{return}
-            Task { @MainActor in
-                var accepted=info=="Проектор · запрос отправлен"
-                if !accepted && item.input==3 {
-                    accepted=await ProjectorKey.send(245,host:p.host,hold:false)
-                }
-                guard token==self.epoch,self.switching==request else{return}
-                guard accepted else{
-                    self.manualSource=item
-                    self.warning="HDMI "+String(item.input)+" · "+info+". Можно выбрать вход вручную и открыть пульт."
-                    return
-                }
-                self.select(item.kind == .console ? p.id:item.id)
-                if item.kind == .console {self.consoleID=item.id}
+    private func projectorCovers(){
+        guard d.projectorADB,d.adbIcons==true,let client=try? StickADB(d) else{return}
+        adb?.cancel();adb=client
+        adbStatus="Загрузка обложек · подтвердите ADB на проекторе"
+        Task {
+            defer {if adb===client {adb=nil}}
+            do {
+                let result=try await client.catalog(icons:true)
+                guard adb===client else{return}
+                appImages=result.icons
+                artRevision=UUID().uuidString
+                adbStatus="Обложек и значков с проектора — "+String(appImages.count)
+            } catch {
+                if adb===client {adbStatus=error.localizedDescription}
             }
         }
+    }
+    func input(_ id:UUID) {
+        guard let r=house.rooms.first(where:{$0.devices.contains{$0.id==id}}),
+              let item=r.devices.first(where:{$0.id==id && $0.input>0}),
+              let p=r.devices.first(where:{$0.id==item.receiver && $0.kind == .projector}) else{return}
+        // Select the remote immediately. Projector HTTP and Companion are independent.
+        let remoteID=item.kind == .console ? p.id:item.id
+        if d.id != remoteID || !ready {select(remoteID)}
+        consoleID=item.kind == .console ? item.id:nil
+        let request=UUID()
+        switching=request
+        projectorClient?.cancel();projectorClient=nil
+        sourceNotice=""
+        guard validIP(p.host) else{sourceNotice="Проверьте IP проектора";return}
+        Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){info,_ in
+            Task { @MainActor in
+                guard self.switching==request else{return}
+                guard info != "Проектор · запрос отправлен" else{return}
+                if item.kind == .apple {
+                    if self.ready {self.tv.pressButton(.wake)}
+                    else {self.wakeAfterSwitch=item.id}
+                }
+                if item.input==3 && p.projectorADB {
+                    self.sourceNotice="HDMI 3 · подтвердите ADB на проекторе, если появится запрос"
+                    let ok=await self.adbProjector(p,.hdmi3)
+                    guard self.switching==request else{return}
+                    self.sourceNotice=""
+                    if ok {return}
+                }
+                if item.input==3 {
+                    let ok=await ProjectorKey.send(245,host:p.host,hold:false)
+                    guard self.switching==request,!ok else{return}
+                }
+                self.sourceNotice="HDMI "+String(item.input)+" · "+info+". Если вход не сменился, выберите его на проекторе."
+            }
+        }
+    }
+    private func adbProjector(_ device:Device,_ command:StickADB.ProjectorCommand) async -> Bool {
+        guard device.projectorADB,let client=try? StickADB(device) else{return false}
+        projectorClient?.cancel();projectorClient=client
+        defer {if projectorClient===client {projectorClient=nil}}
+        do {try await client.projector(command);return true}
+        catch {return false}
     }
     func helper(_ cmd:String,_ pkg:String=""){
         let device=d,token=epoch,previous=commandQueue
@@ -301,16 +348,21 @@ import ItsytvCore
     private var repeating:Task<Void,Never>?
     func projectorHold(_ key:String){
         guard d.kind == .projector,!projectorGesture else{return}
-        let token=epoch,host=d.host
+        let token=epoch,device=d
         projectorGesture=true
         Task {
             defer {projectorGesture=false}
-            let ok=await ProjectorKey.send(key=="home" ? 3:82,host:host,hold:true)
+            if device.projectorADB {
+                sourceNotice="Подтвердите ADB на проекторе, если появится запрос"
+                let ok=await adbProjector(device,key=="home" ? .recent:.quickMenu)
+                guard epoch==token else{return}
+                sourceNotice=""
+                if ok {return}
+            }
+            // APP_SWITCH requests Android's running tasks, not the launcher.
+            let ok=await ProjectorKey.send(key=="home" ? 187:82,host:device.host,hold:key=="menu")
             guard epoch==token,!ok else{return}
-            if key=="home" {showLibrary=true}
-            else if let settings=apps.first(where:{["com.xiaomi.mitv.settings","com.android.settings","com.mitv.settings"].contains($0.id)}) {
-                launch(settings)
-            } else {warning="MiLink не ответил на удержание. Откройте настройки проектора с родного пульта."}
+            sourceNotice=device.projectorADB ? "Нет ответа от ADB и MiLink. Проверьте отладку и порт проектора.":"MiLink не ответил. В настройках проектора можно подключить ADB."
         }
     }
     func patchWall(){
@@ -398,7 +450,7 @@ import ItsytvCore
                     let result=try await client.catalog(icons:device.adbIcons==true && !plain && package==nil)
                     guard epoch==token,adb===client else{return}
                     components=result.components
-                    if package==nil {stickIcons=result.icons}
+                    if package==nil {appImages=result.icons}
                     let revision=UUID().uuidString
                     apps=components.keys.filter{Shortcut.validPackage($0)}.map{pkg in
                         Tile(result.names[pkg] ?? Shortcut.observed(pkg).name,pkg,result.icons[pkg]==nil ? nil:revision)
@@ -413,8 +465,8 @@ import ItsytvCore
                 guard epoch==token,adb===client else{return}
                 adbStatus="ADB · приложений — "+String(apps.count)
                 if device.adbIcons==true {
-                    adbStatus += stickIcons.isEmpty ? " · значки недоступны":" · значков — "+String(stickIcons.count)
-                } else {adbStatus += " · значки выключены"}
+                    adbStatus += appImages.isEmpty ? " · обложки недоступны":" · изображений — "+String(appImages.count)
+                } else {adbStatus += " · обложки выключены"}
             } catch {
                 guard epoch==token,adb===client else{return}
                 if device.adbIcons==true && !plain && package==nil {

@@ -74,3 +74,18 @@ let catalogReply="org.demo/.Activity\r\nBEAM\torg.demo/org.demo.Activity\t"+Data
 let testCatalog=StickCatalog(catalogReply)
 precondition(testCatalog.components.count==2 && testCatalog.names["org.demo"]=="Кино" && testCatalog.icons["org.demo"]==testIcon)
 print("MiLink packets, HDMI 3, long presses and ADB icon data OK")
+let order=[Tile("First","one"),Tile("Second","two"),Tile("Third","three")]
+var display=Device(.projector)
+precondition(display.remoteTiles(order)==order)
+display.favorites=[order[2],order[0]]
+precondition(display.remoteTiles(order)==[order[0],order[2]])
+display.hidden=["one"]
+precondition(display.remoteTiles(order)==[order[2]])
+display.favorites=[]
+precondition(display.remoteTiles(order)==[order[1],order[2]])
+display.adbPort=5555
+precondition(display.projectorADB && !display.usesADB)
+let banner=Data([255,216,255]+Array(repeating:0,count:32)+[255,217])
+let bannerCatalog=StickCatalog("BEAM\torg.demo/.TV\tQXBw\t"+banner.base64EncodedString()+"\n")
+precondition(bannerCatalog.icons["org.demo"]==banner)
+print("Favorites, visibility, projector configuration and cover transport OK")

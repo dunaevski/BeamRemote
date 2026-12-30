@@ -47,8 +47,12 @@ struct StickCatalog {
                 names[entry.key]=String(name.prefix(128))
             }
             if fields[3].count<100_000,let bytes=Data(base64Encoded:String(fields[3])),
-               bytes.starts(with:[137,80,78,71,13,10,26,10]),bytes.count>24,
-               bytes[16..<24].elementsEqual([0,0,0,96,0,0,0,96]) {icons[entry.key]=bytes}
+               bytes.count>24 {
+                let icon=bytes.starts(with:[137,80,78,71,13,10,26,10]) &&
+                    bytes[16..<24].elementsEqual([0,0,0,96,0,0,0,96])
+                let banner=bytes.starts(with:[255,216,255]) && bytes.suffix(2).elementsEqual([255,217])
+                if icon || banner {icons[entry.key]=bytes}
+            }
         }
     }
 }

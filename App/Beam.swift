@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import CryptoKit
+import ImageIO
 
 @main struct BeamApp: App {
     var body: some Scene { WindowGroup { Console() } }
@@ -104,6 +107,15 @@ struct Console:View {
             GeometryReader { geo in
                 ScrollView {
                     VStack(spacing:14){
+                        if !home.sourceNotice.isEmpty {
+                            Button {home.sourceNotice=""} label:{
+                                HStack{
+                                    Text(home.sourceNotice).font(.footnote).multilineTextAlignment(.leading)
+                                    Spacer()
+                                    Image(systemName:"xmark.circle.fill")
+                                }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:16))
+                            }.buttonStyle(.plain)
+                        }
                         if !home.ready {
                             Button { settings=true } label:{
                                 Label(home.status,systemImage:"network").font(.subheadline)
@@ -148,11 +160,8 @@ struct Console:View {
             Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}
             Button("Отмена",role:.cancel){}
         }
-        .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning="";home.manualSource=nil}})){
-            if let source=home.manualSource,source.kind != .console {
-                Button("Открыть пульт "+source.name){home.select(source.id)}
-            }
-            Button("Закрыть",role:.cancel){home.warning="";home.manualSource=nil}
+        .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning=""}})){
+            Button("Закрыть",role:.cancel){home.warning=""}
         } message:{Text(home.warning)}
     }
     private var header:some View {
@@ -361,7 +370,11 @@ struct Console:View {
         VStack(alignment:.leading,spacing:4){
             Button{home.showLibrary=true} label:{
                 HStack{
-                    Text("Приложения").font(.headline).foregroundStyle(Color.primary)
+                    if home.d.orderedFavorites.isEmpty {
+                        Text("Приложения").font(.headline).foregroundStyle(Color.primary)
+                    } else {
+                        Label("Избранное",systemImage:"star.fill").font(.headline).foregroundStyle(Color.orange)
+                    }
                     Spacer()
                     if home.loading{ProgressView()}
                     Text("Все").font(.subheadline)
@@ -381,11 +394,9 @@ struct Console:View {
                 LazyHStack(spacing:12){
                     ForEach(home.visible){tile in
                         Button {home.launch(tile)} label:{
-                            VStack{
-                                AppArt(device:home.d,tile:tile)
-                                Text(tile.name).font(.caption).lineLimit(2,reservesSpace:true).multilineTextAlignment(.center)
-                            }.frame(width:88)
-                        }.buttonStyle(.plain)
+                            AppArt(device:home.d,tile:tile,width:144)
+                        }.buttonStyle(.plain).accessibilityLabel(tile.name)
+                        .modifier(CoverMenu(device:home.d,tile:tile))
                     }
                 }
             }
@@ -393,27 +404,115 @@ struct Console:View {
     }
 }
 
+@MainActor private final class CoverStore:ObservableObject {
+    static let shared=CoverStore()
+    @Published var revision=0
+    private let folder=URL.applicationSupportDirectory.appendingPathComponent("BeamCovers",isDirectory:true)
+    func url(_ device:Device,_ tile:Tile)->URL {
+        let digest=SHA256.hash(data:Data((device.id.uuidString+tile.id).utf8))
+        return folder.appendingPathComponent(digest.map{String(format:"%02x",$0)}.joined()+".jpg")
+    }
+    func update(_ data:Data?,device:Device,tile:Tile)throws {
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        let file=url(device,tile)
+        if let data {
+            guard let image=Self.thumbnail(data),let jpeg=image.jpegData(compressionQuality:0.9) else{
+                throw BeamError.message("Не удалось прочитать изображение")
+            }
+            try jpeg.write(to:file,options:.atomic)
+        } else if FileManager.default.fileExists(atPath:file.path) {
+            try FileManager.default.removeItem(at:file)
+        }
+        revision += 1
+    }
+    static func thumbnail(_ data:Data)->UIImage? {
+        guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:768]
+        guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
+        return UIImage(cgImage:cg)
+    }
+}
+
+private struct CoverMenu:ViewModifier {
+    let device:Device
+    let tile:Tile
+    init(device:Device,tile:Tile){self.device=device;self.tile=tile}
+    @ObservedObject private var store=CoverStore.shared
+    @State private var choosing=false
+    @State private var selection:PhotosPickerItem?
+    @State private var error=""
+    func body(content:Content)->some View {
+        content.contextMenu{
+            Button{choosing=true}label:{Label("Выбрать обложку",systemImage:"photo")}
+            if FileManager.default.fileExists(atPath:store.url(device,tile).path){
+                Button{
+                    do {try CoverStore.shared.update(nil,device:device,tile:tile)}
+                    catch {self.error=error.localizedDescription}
+                }label:{Label("Вернуть исходную",systemImage:"arrow.counterclockwise")}
+            }
+        }
+        .photosPicker(isPresented:$choosing,selection:$selection,matching:.images)
+        .onChange(of:selection){_,item in
+            guard let item else{return}
+            let original=device
+            Task { @MainActor in
+                defer {selection=nil}
+                do {
+                    guard let bytes=try await item.loadTransferable(type:Data.self) else{throw BeamError.message("Фото недоступно")}
+                    try CoverStore.shared.update(bytes,device:original,tile:tile)
+                } catch {self.error=error.localizedDescription}
+            }
+        }
+        .alert("Обложка",isPresented:Binding(get:{!error.isEmpty},set:{if !$0{error=""}})){
+            Button("ОК"){error=""}
+        }message:{Text(error)}
+    }
+}
+
 struct AppArt:View {
     let device:Device
     let tile:Tile
+    let width:CGFloat
+    init(device:Device,tile:Tile,width:CGFloat=72){
+        self.device=device;self.tile=tile;self.width=width
+    }
+    @ObservedObject private var covers=CoverStore.shared
+    @ObservedObject private var imageSource=Home.shared
     @State private var image:UIImage?
-    private static let cache=NSCache<NSString,UIImage>()
-    private var imageID:String {device.id.uuidString+tile.id+(device.usesADB ? (tile.icon ?? "adb"):"")}
+    @State private var custom=false
+    private static let cache:NSCache<NSString,UIImage> = {
+        let images=NSCache<NSString,UIImage>()
+        images.countLimit=140
+        return images
+    }()
+    private var imageID:String {device.id.uuidString+tile.id+(tile.icon ?? "")+imageSource.artRevision+String(covers.revision)}
+    private var tint:Color {
+        let hue=tile.id.utf8.reduce(0){($0*31+Int($1))%360}
+        return Color(hue:Double(hue)/360,saturation:0.68,brightness:0.55)
+    }
     var body:some View {
-        ZStack {
-            if let image {Image(uiImage:image).resizable().scaledToFit()}
-            else {
-                Color.accentColor.opacity(0.12)
-                if device.kind == .stick && Shortcut.known[tile.id]==nil {
-                    Text(String(tile.name.prefix(2)).uppercased()).font(.headline.bold()).foregroundStyle(Color.accentColor)
-                } else {
-                Image(systemName:AppIconFetcher.builtInSymbols[tile.id] ?? Shortcut.observed(tile.id).symbol)
-                    .font(.title2).foregroundStyle(Color.accentColor)
-                }
+        ZStack{
+            LinearGradient(colors:[tint,tint.opacity(0.65),.black.opacity(0.9)],startPoint:.topLeading,endPoint:.bottomTrailing)
+                .background(.black)
+            if let image,custom || image.size.width>image.size.height*1.2 {
+                Image(uiImage:image).resizable().scaledToFill().frame(width:width,height:width*9/16).clipped()
+            } else {
+                VStack(spacing:4) {
+                    if let image,width>100 {
+                        Image(uiImage:image).resizable().scaledToFit().frame(width:34,height:34).clipShape(RoundedRectangle(cornerRadius:7))
+                    }
+                    Text(tile.name).font(width>100 ? .subheadline.bold():.caption2.bold())
+                        .lineLimit(2).minimumScaleFactor(0.7).foregroundStyle(.white).multilineTextAlignment(.center)
+                }.padding(.horizontal,5)
             }
-        }.frame(width:50,height:50).clipShape(RoundedRectangle(cornerRadius:13))
+        }.frame(width:width,height:width*9/16).clipShape(RoundedRectangle(cornerRadius:width/11,style:.continuous))
         .task(id:imageID){
             let key=imageID as NSString
+            custom=false
+            if let saved=UIImage(contentsOfFile:covers.url(device,tile).path) {
+                custom=true;image=saved;return
+            }
             image=Self.cache.object(forKey:key)
             guard image==nil else{return}
             var data:Data?
@@ -421,7 +520,7 @@ struct AppArt:View {
                 data=await withCheckedContinuation{continuation in
                     AppIconFetcher.fetchIconData(bundleID:tile.id,name:tile.name){continuation.resume(returning:$0)}
                 }
-            }else if device.usesADB,device.id==Home.shared.d.id,let icon=Home.shared.stickIcons[tile.id] {
+            }else if device.id==imageSource.d.id,let icon=imageSource.appImages[tile.id] {
                 data=icon
             }else if device.helper,!device.usesADB,let code=try? Vault.read(device.id.uuidString){
                 data=try? await BridgeClient.send(device.host,code,"icon",tile.id).icon
@@ -430,7 +529,7 @@ struct AppArt:View {
                      u.path=="/request",u.query?.hasPrefix("action=getResource&")==true {
                 data=try? await URLSession.shared.data(from:u,delegate:Xiaomi.shared).0
             }
-            if !Task.isCancelled,let data,data.count<2_000_000,let pic=UIImage(data:data){Self.cache.setObject(pic,forKey:key);image=pic}
+            if !Task.isCancelled,let data,data.count<2_000_000,let pic=CoverStore.thumbnail(data){Self.cache.setObject(pic,forKey:key);image=pic}
         }
     }
 }
@@ -464,7 +563,7 @@ struct Library:View {
                         Text(tile.id).foregroundStyle(.secondary).font(.caption).lineLimit(1)
                     }
                 }
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).modifier(CoverMenu(device:home.d,tile:tile))
             Spacer()
             Button {
                 let homeOrder=home.tiles.map(\.id)
@@ -487,7 +586,7 @@ struct Library:View {
         NavigationStack{
             List{
                 Section{
-                    if home.d.usesADB {Text(home.adbStatus).font(.footnote)}
+                    if home.d.usesADB || !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
                     Button(home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
                     if home.d.kind == .stick || home.d.kind == .projector {
                         TextField(home.d.kind == .stick ? "Пакет или ссылка https://":"Имя пакета",text:$manual)
@@ -500,7 +599,7 @@ struct Library:View {
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
                     }
                 }
-                Section("Порядок, избранное и видимость"){
+                Section("Звезда оставляет на пульте только избранное. Удерживайте обложку для замены."){
                     ForEach(home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}){tile in
                         appRow(tile)
                     }

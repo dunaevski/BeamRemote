@@ -8,12 +8,16 @@ import BigInt
 final class StickADB {
     private let connection:NWConnection
     private let account:String
-    private static let invalid=BeamError.message("Стик не ответил по обычному ADB. Проверьте IP и порт сетевой отладки.")
-    private static let denied=BeamError.message("Подтвердите доступ Beam на экране стика.")
+    private let projectorMode:Bool
+    private let allowImages:Bool
+    private static let invalid=BeamError.message("Нет ответа по обычному ADB. Проверьте IP и порт сетевой отладки.")
+    private static let denied=BeamError.message("Подтвердите доступ Beam на экране устройства.")
     private static let keyError=BeamError.message("Не удалось подготовить ключ ADB.")
     init(_ device:Device)throws {
-        guard device.usesADB,validIP(device.host),let number=device.adbPort,
+        guard device.usesADB || device.projectorADB,validIP(device.host),let number=device.adbPort,
               let port=NWEndpoint.Port(rawValue:number) else{throw Self.invalid}
+        projectorMode=device.projectorADB
+        allowImages=device.adbIcons==true
         account="adb.identity."+device.id.uuidString
         connection=NWConnection(host:NWEndpoint.Host(device.host),port:port,using:.tcp)
     }
@@ -129,12 +133,31 @@ final class StickADB {
             }
         }
     }
+    enum ProjectorCommand {case recent,quickMenu,hdmi3}
+    func projector(_ command:ProjectorCommand)async throws {
+        guard projectorMode else{throw Self.invalid}
+        let script:String
+        switch command {
+        case .recent:script="input keyevent 187"
+        case .quickMenu:script="input keyevent --longpress 82"
+        case .hdmi3:
+            script="""
+            am start -n com.spocky.projengmenu/.ui.guidedActions.activities.input.SourceHDMI3Activity 2>&1
+            """
+        }
+        let reply=try await execute(script+" && echo BEAM_DONE")
+        guard reply.contains("BEAM_DONE"),!reply.contains("Error"),!reply.contains("Exception"),
+              !reply.contains("Permission Denial") else {
+            throw BeamError.message("Проектор отклонил команду ADB")
+        }
+    }
     func catalog(icons:Bool)async throws->StickCatalog {
+        guard !projectorMode || (allowImages && icons) else{throw Self.invalid}
         let query="cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category."
         let list=query+"LEANBACK_LAUNCHER; "+query+"LAUNCHER; "+query+"HOME -p com.mitv.tvhome.atv"
         var script=list
         var utility=Data()
-        if icons,let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+        if icons,allowImages,let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
            let bytes=try? Data(contentsOf:url),bytes.starts(with:Data("dex\n".utf8)),bytes.count<65_536 {
             utility=bytes
             // Only a bundled utility and a per-run temp path. No catalog field
@@ -155,7 +178,7 @@ final class StickADB {
         return catalog
     }
     func launch(_ component:String)async throws {
-        guard ADBWire.components(component).values.contains(component) else{throw Self.invalid}
+        guard !projectorMode,ADBWire.components(component).values.contains(component) else{throw Self.invalid}
         let reply=try await execute("am start -a android.intent.action.MAIN -n '"+component+"'")
         guard reply.contains("Starting:"),!reply.contains("Error"),!reply.contains("Exception") else{
             throw BeamError.message("Не удалось запустить приложение. Обновите список на стике.")

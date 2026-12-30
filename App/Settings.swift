@@ -182,6 +182,24 @@ struct DeviceEditor:View {
                     }
                     if value.kind == .apple {Text("Сохраните устройство и выберите Apple TV в списке обнаруженных устройств.").font(.footnote)}
                 }
+                if value.kind == .projector {
+                    Section {
+                        Toggle("Команды проектора через ADB",isOn:Binding(
+                            get:{value.projectorADB},
+                            set:{on in value.adbPort=on ? 5555:nil;port=on ? "5555":""}))
+                        if value.projectorADB {
+                            Toggle("Обложки с проектора",isOn:Binding(
+                                get:{value.adbIcons==true},set:{value.adbIcons=$0}))
+                            Text("Для чтения обложек Beam временно запускает BeamCatalog через ADB без установки APK.").font(.footnote).foregroundStyle(.secondary)
+                            HStack{
+                                Text("Порт")
+                                TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                            }
+                        }
+                    } header:{Text("Недавние, быстрое меню и HDMI 3")} footer:{
+                        Text("Включите сетевую отладку только в доверенной сети и подтвердите ключ на проекторе при первой команде. Нужен классический ADB. При ошибке HDMI 3 Beam попробует ярлык Projectivy.")
+                    }.onAppear{if port.isEmpty,let n=value.adbPort {port=String(n)}}
+                }
                 if value.kind == .stick {
                     Section {
                         Toggle("Приложения через ADB",isOn:Binding(
@@ -191,9 +209,9 @@ struct DeviceEditor:View {
                                 port=on ? "5555":""
                             }))
                         if value.usesADB {
-                            Toggle("Названия и значки со стика",isOn:Binding(
+                            Toggle("Названия и обложки со стика",isOn:Binding(
                                 get:{value.adbIcons==true},set:{value.adbIcons=$0}))
-                            Text("Для чтения значков Beam временно запускает BeamCatalog через ADB без установки APK. После завершения файл удаляется.").font(.footnote).foregroundStyle(.secondary)
+                            Text("Для чтения обложек Beam временно запускает BeamCatalog через ADB без установки APK. После завершения файл удаляется.").font(.footnote).foregroundStyle(.secondary)
                             HStack{
                                 Text("Порт")
                                 TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
@@ -250,7 +268,7 @@ struct DeviceEditor:View {
     func save(){
         guard !value.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,value.host.isEmpty || validIP(value.host) else{error="Проверьте название и IPv4";return}
         if value.kind == .console && value.receiver==nil {error="Для Switch нужен вход проектора";return}
-        if value.usesADB {
+        if value.usesADB || value.projectorADB {
             guard validIP(value.host),let number=UInt16(port),number>0 else{error="Проверьте IP и порт ADB";return}
             value.adbPort=number
         }

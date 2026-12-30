@@ -8,12 +8,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 Tests/verify.py
+      - run: python3 -B Tests/test_widget_package.py
       - run: bash Tests/check.sh
       - run: bash build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Beam-unsigned
-          path: "*.ipa"
+          path: Beam.ipa
           retention-days: 7
           if-no-files-found: error
   android:

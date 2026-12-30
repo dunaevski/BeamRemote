@@ -9,9 +9,6 @@ test -x "$out/Payload/Beam.app/Beam"
 test -x "$out/Payload/Beam.app/PlugIns/BeamWidgets.appex/BeamWidgets"
 test -s "$out/Payload/Beam.app/Assets.car"
 (cd "$out" && zip -qry Beam.ipa Payload/Beam.app)
+unzip -tq "$out/Beam.ipa"
+python3 Tests/verify_ipa.py "$out/Beam.ipa"
 cp "$out/Beam.ipa" Beam.ipa
-unzip -tq Beam.ipa
-mv "$out/Payload/Beam.app/PlugIns" "$out/PlugIns"
-(cd "$out" && zip -qry Beam-Lite.ipa Payload/Beam.app)
-cp "$out/Beam-Lite.ipa" Beam-Lite.ipa
-unzip -tq Beam-Lite.ipa

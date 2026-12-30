@@ -8,7 +8,7 @@ enum Kind:String,Codable,CaseIterable,Identifiable {
         case .projector: return "Проектор"
         case .stick: return "TV Stick"
         case .apple: return "Apple TV"
-        case .ya: return "Яндекс ТВ"
+        case .ya: return "Яндекс ТВ Станция"
         case .console: return "Nintendo Switch"
         }
     }

@@ -31,3 +31,10 @@ folder=Path('Assets.xcassets/AppIcon.appiconset')
 icon=folder/json.loads((folder/'Contents.json').read_text())['images'][0]['filename']
 assert struct.unpack('>IIBB',icon.read_bytes()[16:26])==(1024,1024,8,2)
 print('Beam: targets, versions, shared inputs, app icon and resources OK')
+workflow=Path('.github/workflows/beam.yml').read_text()
+assert 'path: Beam.ipa' in workflow and '*.ipa' not in workflow
+assert 'verify_ipa.py' in Path('build.sh').read_text()
+assert widget['NSExtension']['NSExtensionPointIdentifier']=='com.apple.widgetkit-extension'
+copies=[objects[i] for i in targets[0]['buildPhases'] if objects[i]['isa']=='PBXCopyFilesBuildPhase']
+assert any(phase['dstSubfolderSpec']==13 and any(objects[item]['fileRef']==targets[1]['productReference'] for item in phase['files']) for phase in copies)
+print('Beam: widget embedding and single IPA workflow OK')

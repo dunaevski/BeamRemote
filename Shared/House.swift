@@ -38,6 +38,8 @@ struct Device:Identifiable,Codable,Hashable {
     var service = ""
     var appleID = ""
     var favorites:[Tile] = []
+    var adbPort:UInt16?
+    var usesADB:Bool {kind == .stick && (adbPort ?? 0)>0}
     var appOrder:[String]?
     func orderedApps(_ catalog:[Tile])->[Tile] {
         var byID=[String:Tile]()
@@ -45,6 +47,10 @@ struct Device:Identifiable,Codable,Hashable {
         var ids=Set<String>()
         let order=(appOrder ?? []) + (favorites + catalog + recent).map(\.id)
         return order.compactMap{ids.insert($0).inserted ? byID[$0]:nil}
+    }
+    var orderedFavorites:[Tile] {
+        let pinned=Set(favorites.map(\.id)).subtracting(hidden)
+        return orderedApps([]).filter{pinned.contains($0.id)}
     }
     var recent:[Tile] = []
     var hidden:Set<String> = []

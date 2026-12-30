@@ -79,7 +79,7 @@ extension Device {
 struct Console:View {
     @StateObject private var home=Home.shared
     @Environment(\.scenePhase) private var phase
-    @State private var devices=false
+    @Namespace private var selection
     @State private var power=false
     @State private var settings=false
     @State private var library=false
@@ -122,7 +122,6 @@ struct Console:View {
         }
         .background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())
         .safeAreaInset(edge:.bottom){dock}
-        .sheet(isPresented:$devices){DeviceList(home:home).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)}
         .sensoryFeedback(.selection,trigger:feedback)
         .onAppear{home.connect()}
         .onChange(of:phase){_,value in
@@ -148,7 +147,8 @@ struct Console:View {
     }
     private var header:some View {
         HStack {
-            Image(systemName:home.d.kind.symbol).frame(width:44,height:44)
+            Button{settings=true}label:{Image(systemName:"gearshape.fill").frame(width:44,height:44)}
+                .buttonStyle(.plain).accessibilityLabel("Настройки")
             VStack(spacing:3){
                 Text(home.room.name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Text(home.d.name).font(.headline).lineLimit(1)
@@ -294,19 +294,56 @@ struct Console:View {
         }.padding(.horizontal,6).background(surface,in:Capsule())
     }
     private var dock:some View {
-        HStack(spacing:0){
-            Button{devices=true}label:{dockItem("Устройства","rectangle.connected.to.line.below")}
-            if home.projector != nil {
-                Button{home.returnToProjector()}label:{dockItem("На проектор","arrow.uturn.backward.circle.fill")}
+        let items=home.dockDevices
+        let active=home.consoleID ?? home.d.id
+        let pinned=items.first?.kind == .projector ? 1:0
+        let others=Array(items.dropFirst(pinned))
+        return HStack(spacing:0){
+            if pinned==1 {dockRow([items[0]],active,compact:true).frame(width:70)}
+            if !others.isEmpty {
+                ViewThatFits(in:.horizontal){
+                    dockRow(others,active,compact:false)
+                    ScrollViewReader{proxy in
+                        ScrollView(.horizontal,showsIndicators:false){
+                            dockRow(others,active,compact:true)
+                        }.onAppear{proxy.scrollTo(active,anchor:.center)}
+                        .onChange(of:active){_,id in withAnimation{proxy.scrollTo(id,anchor:.center)}}
+                    }
+                }
             }
-            Button{settings=true}label:{dockItem("Настройки","gearshape")}
-        }.buttonStyle(.plain).padding(5).frame(maxWidth:480).beamGlass().padding(.horizontal,16).padding(.vertical,6)
+        }.animation(.snappy,value:active)
+        .padding(5).frame(maxWidth:560).beamGlass().padding(.horizontal,10).padding(.vertical,4)
     }
-    private func dockItem(_ title:String,_ symbol:String)->some View {
-        VStack(spacing:4){
-            Image(systemName:symbol).font(.title3)
-            Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
-        }.frame(maxWidth:.infinity,minHeight:52).contentShape(Rectangle())
+    private func dockRow(_ items:[Device],_ active:UUID,compact:Bool)->some View {
+        HStack(spacing:0){
+            ForEach(items){item in
+                Button{home.activate(item)}label:{
+                    VStack(spacing:0){
+                        SourceIcon(kind:item.kind).scaleEffect(0.82).frame(height:32)
+                        Text(item.input>0 ? "HDMI "+String(item.input):item.kind == .ya ? "Яндекс":item.name)
+                            .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .frame(minWidth:62,maxWidth:compact ? 72:.infinity,minHeight:54)
+                    .background{
+                        if active==item.id {
+                            selectedSurface.matchedGeometryEffect(id:"source",in:selection)
+                        }
+                    }.contentShape(Capsule())
+                }.buttonStyle(.plain).id(item.id)
+                .accessibilityLabel(item.name+(item.input>0 ? ", HDMI "+String(item.input):""))
+                .accessibilityAddTraits(active==item.id ? .isSelected:[])
+            }
+        }.animation(.snappy,value:active)
+    }
+    @ViewBuilder private var selectedSurface:some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {
+            Capsule().fill(Color.accentColor.opacity(0.13))
+                .glassEffect(.regular.tint(Color.accentColor.opacity(0.18)).interactive(),in:Capsule())
+        } else {Capsule().fill(Color.accentColor.opacity(0.2))}
+        #else
+        Capsule().fill(Color.accentColor.opacity(0.2))
+        #endif
     }
     private var strip:some View {
         VStack(alignment:.leading,spacing:4){
@@ -319,7 +356,9 @@ struct Console:View {
                     Image(systemName:"chevron.right").font(.caption.bold())
                 }.frame(minHeight:44)
             }
-            if home.visible.isEmpty {
+            if home.d.usesADB && home.visible.isEmpty {
+                Text(home.adbStatus).font(.footnote).foregroundStyle(.secondary)
+            } else if home.visible.isEmpty {
                 Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
             }
             ScrollView(.horizontal,showsIndicators:false){
@@ -365,7 +404,7 @@ struct AppArt:View {
                 data=await withCheckedContinuation{continuation in
                     AppIconFetcher.fetchIconData(bundleID:tile.id,name:tile.name){continuation.resume(returning:$0)}
                 }
-            }else if device.helper,let code=try? Vault.read(device.id.uuidString){
+            }else if device.helper,!device.usesADB,let code=try? Vault.read(device.id.uuidString){
                 data=try? await BridgeClient.send(device.host,code,"icon",tile.id).icon
             }else if device.kind == .projector,let icon=tile.icon,let u=URL(string:icon),
                      validIP(device.host),u.scheme=="http",u.host==device.host,u.port==6095,
@@ -381,13 +420,56 @@ struct Library:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
     @State private var query=""
-    @State private var sorting=false
+    @State private var dragging:String?
     @State private var manual=""
+    private func appRow(_ tile:Tile)->some View {
+        HStack(spacing:2){
+            Image(systemName:"line.3.horizontal").foregroundStyle(.secondary)
+                .frame(width:34,height:50).contentShape(Rectangle())
+                .onDrag{dragging=tile.id;return NSItemProvider(object:tile.id as NSString)}
+                .accessibilityLabel("Позиция "+tile.name)
+                .accessibilityAdjustableAction{direction in
+                    let ids=home.tiles.map(\.id)
+                    guard let i=ids.firstIndex(of:tile.id) else{return}
+                    switch direction {
+                    case .increment where i+1<ids.count:home.reorder(IndexSet(integer:i),i+2)
+                    case .decrement where i>0:home.reorder(IndexSet(integer:i),i-1)
+                    default:break
+                    }
+                }
+            Button {home.launch(tile);dismiss()} label:{
+                HStack{
+                    AppArt(device:home.d,tile:tile)
+                    VStack(alignment:.leading){
+                        Text(tile.name)
+                        Text(tile.id).foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                    }
+                }
+            }.buttonStyle(.plain)
+            Spacer()
+            Button {
+                let homeOrder=home.tiles.map(\.id)
+                home.edit{d in
+                    if d.appOrder==nil {d.appOrder=homeOrder}
+                    if d.favorites.contains(where:{$0.id==tile.id}) {d.favorites.removeAll{$0.id==tile.id}}
+                    else {d.favorites.append(tile);d.hidden.remove(tile.id)}
+                };home.snapshot(home.ready)
+            }label:{Image(systemName:home.d.favorites.contains(where:{$0.id==tile.id}) ? "star.fill":"star").foregroundStyle(Color.orange).font(.title3.bold()).frame(width:44,height:44)}
+                .accessibilityLabel("Избранное").buttonStyle(.borderless)
+            Button {
+                home.edit{d in if !d.hidden.insert(tile.id).inserted {d.hidden.remove(tile.id)}}
+                home.snapshot(home.ready)
+            }label:{Image(systemName:home.d.hidden.contains(tile.id) ? "eye.slash.fill":"eye.fill").foregroundStyle(home.d.hidden.contains(tile.id) ? Color.red:Color.blue).font(.title3).frame(width:44,height:44)}
+                .accessibilityLabel(home.d.hidden.contains(tile.id) ? "Показать на пульте":"Скрыть с пульта").buttonStyle(.borderless)
+        }.contentShape(Rectangle())
+        .onDrop(of:[UTType.plainText],delegate:AppPosition(home:home,dragging:$dragging,target:tile.id))
+    }
     var body:some View {
         NavigationStack{
             List{
                 Section{
-                    Button(home.d.kind == .stick && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
+                    if home.d.usesADB {Text(home.adbStatus).font(.footnote)}
+                    Button(home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
                     if home.d.kind == .stick || home.d.kind == .projector {
                         TextField(home.d.kind == .stick ? "Пакет или ссылка https://":"Имя пакета",text:$manual)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -399,44 +481,34 @@ struct Library:View {
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
                     }
                 }
-                Section(sorting ? "Перетащите строки в нужном порядке":"Избранное и видимость на пульте"){
+                Section("Порядок, избранное и видимость"){
                     ForEach(home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}){tile in
-                        HStack{
-                            Button {home.launch(tile);dismiss()} label:{
-                                HStack{
-                                    AppArt(device:home.d,tile:tile)
-                                    VStack(alignment:.leading){
-                                        Text(tile.name)
-                                        Text(tile.id).foregroundStyle(.secondary).font(.caption).lineLimit(1)
-                                    }
-                                }
-                            }.buttonStyle(.plain)
-                            Spacer()
-                            if !sorting {
-                            Button {
-                                home.edit{d in
-                                    if d.favorites.contains(where:{$0.id==tile.id}) {d.favorites.removeAll{$0.id==tile.id}}
-                                    else {d.favorites.append(tile);d.hidden.remove(tile.id);if var order=d.appOrder {order.removeAll{$0==tile.id};order.insert(tile.id,at:0);d.appOrder=order}}
-                                };home.snapshot(home.ready)
-                            }label:{Image(systemName:home.d.favorites.contains(where:{$0.id==tile.id}) ? "star.fill":"star").foregroundStyle(Color.orange).font(.title3.bold()).frame(width:44,height:44)}
-                                .accessibilityLabel("Избранное").buttonStyle(.borderless)
-                            Button {
-                                home.edit{d in if !d.hidden.insert(tile.id).inserted {d.hidden.remove(tile.id)}}
-                                home.snapshot(home.ready)
-                            }label:{Image(systemName:home.d.hidden.contains(tile.id) ? "eye.slash.fill":"eye.fill").foregroundStyle(home.d.hidden.contains(tile.id) ? Color.red:Color.blue).font(.title3).frame(width:44,height:44)}
-                                .accessibilityLabel(home.d.hidden.contains(tile.id) ? "Показать на пульте":"Скрыть с пульта").buttonStyle(.borderless)
-                            }
-                        }
-                    }.onMove{offsets,destination in home.reorder(offsets,destination)}
-                    .moveDisabled(!sorting || !query.isEmpty)
+                        appRow(tile)
+                    }
                 }
-            }.environment(\.editMode,.constant(sorting ? .active:.inactive))
+            }
             .searchable(text:$query).navigationTitle("Приложения")
             .toolbar{
-                ToolbarItem(placement:.topBarLeading){Button(sorting ? "Сохранить":"Порядок"){query="";sorting.toggle()}}
                 ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}
             }
         }
+    }
+}
+
+private struct AppPosition:DropDelegate {
+    let home:Home
+    @Binding var dragging:String?
+    let target:String
+    func dropUpdated(info:DropInfo)->DropProposal? { DropProposal(operation:.move) }
+    func performDrop(info:DropInfo)->Bool {
+        guard let source=dragging,source != target else{return false}
+        dragging=nil
+        Task { @MainActor in
+            let ids=home.tiles.map(\.id)
+            guard let from=ids.firstIndex(of:source),let to=ids.firstIndex(of:target) else{return}
+            withAnimation{home.reorder(IndexSet(integer:from),to>from ? to+1:to)}
+        }
+        return true
     }
 }
 
@@ -495,45 +567,6 @@ private struct KeyGesture:ViewModifier {
             .onDisappear{finish()}
             .accessibilityElement(children:.ignore).accessibilityLabel(title)
             .accessibilityAddTraits(.isButton).accessibilityAction{home.press(key)}
-    }
-}
-
-private struct DeviceList:View {
-    @ObservedObject var home:Home
-    @Environment(\.dismiss) private var dismiss
-    var body:some View {
-        NavigationStack {
-            List {
-                if !home.sources.isEmpty {
-                    Section {
-                        ForEach(home.sources){item in
-                            Button{dismiss();home.input(item.id)}label:{
-                                HStack{
-                                    SourceIcon(kind:item.kind)
-                                    Text(item.name)
-                                    Spacer()
-                                    Text("HDMI \(item.input)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    } header:{Text("Входы проектора")} footer:{Text("Переключает вход и открывает пульт. Для Nintendo Switch остаётся пульт проектора.")}
-                }
-                ForEach(home.house.rooms){room in
-                    Section("Пульты · "+room.name){
-                        ForEach(room.devices.filter{$0.kind != .console}){item in
-                            Button{dismiss();home.select(item.id)}label:{
-                                HStack{
-                                    SourceIcon(kind:item.kind)
-                                    Text(item.name)
-                                    Spacer()
-                                    if item.id==home.d.id {Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentColor)}
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }
-            }.navigationTitle("Устройства").navigationBarTitleDisplayMode(.inline)
-        }
     }
 }
 

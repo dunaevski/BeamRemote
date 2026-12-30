@@ -1,0 +1,138 @@
+import Foundation
+import Security
+import Network
+import BigInt
+
+// Classic adbd TCP, one authorized stick and one shell stream per connection.
+// Never accept shell text or component names from shortcuts or widget URLs.
+final class StickADB {
+    private let connection:NWConnection
+    private let account:String
+    private static let invalid=BeamError.message("Стик не ответил по обычному ADB. Проверьте IP и порт сетевой отладки.")
+    private static let denied=BeamError.message("Подтвердите доступ Beam на экране стика.")
+    private static let keyError=BeamError.message("Не удалось подготовить ключ ADB.")
+    init(_ device:Device)throws {
+        guard device.usesADB,validIP(device.host),let number=device.adbPort,
+              let port=NWEndpoint.Port(rawValue:number) else{throw Self.invalid}
+        account="adb.identity."+device.id.uuidString
+        connection=NWConnection(host:NWEndpoint.Host(device.host),port:port,using:.tcp)
+    }
+    func cancel(){connection.cancel()}
+
+    private func identity()throws->SecKey {
+        let options:[String:Any]=[kSecAttrKeyType as String:kSecAttrKeyTypeRSA,
+                                  kSecAttrKeySizeInBits as String:2048,kSecAttrKeyClass as String:kSecAttrKeyClassPrivate]
+        if let bytes=try Vault.read(account) {
+            guard let key=SecKeyCreateWithData(bytes as CFData,options as CFDictionary,nil) else{throw Self.keyError}
+            return key
+        }
+        let attrs:[String:Any]=[kSecAttrKeyType as String:kSecAttrKeyTypeRSA,kSecAttrKeySizeInBits as String:2048]
+        guard let key=SecKeyCreateRandomKey(attrs as CFDictionary,nil),
+              let data=SecKeyCopyExternalRepresentation(key,nil) as Data? else{throw Self.keyError}
+        try Vault.write(data,account)
+        return key
+    }
+    // Android's fixed-width little-endian RSAPublicKey wire format.
+    private func publicKey(_ key:SecKey)throws->Data {
+        guard let pub=SecKeyCopyPublicKey(key),let der=SecKeyCopyExternalRepresentation(pub,nil) as Data?,
+              der.count==270,der.starts(with:[0x30,0x82,1,10,2,0x82,1,1,0]),
+              der.suffix(5).elementsEqual([2,3,1,0,1]) else{throw Self.keyError}
+        let modulus=BigUInt(der.subdata(in:9..<265))
+        let word=BigUInt(1)<<32
+        guard let inverse=modulus.inverse(word) else{throw Self.keyError}
+        var bytes=ADBWire.le(64)
+        bytes.append(ADBWire.le(UInt32(word-inverse)))
+        bytes.append(contentsOf:der[9..<265].reversed())
+        let rr=((BigUInt(1)<<4096) % modulus).serialize()
+        bytes.append(contentsOf:rr.reversed())
+        bytes.append(Data(count:256-rr.count))
+        bytes.append(ADBWire.le(65537))
+        return Data((bytes.base64EncodedString()+" Beam@iPhone\0").utf8)
+    }
+    private func send(_ command:String,_ a:UInt32,_ b:UInt32,_ data:Data=Data())async throws {
+        let packet=ADBWire.packet(command,a,b,data)
+        try await withCheckedThrowingContinuation { (resume:CheckedContinuation<Void,Error>) in
+            connection.send(content:packet,completion:.contentProcessed{error in
+                if error != nil {resume.resume(throwing:Self.invalid)}
+                else {resume.resume(returning:())}
+            })
+        }
+    }
+    private func read(_ count:Int)async throws->Data {
+        var result=Data()
+        while result.count<count {
+            let size=count-result.count
+            let part:Data=try await withCheckedThrowingContinuation{resume in
+                connection.receive(minimumIncompleteLength:1,maximumLength:size){chunk,_,_,_ in
+                    guard let chunk,!chunk.isEmpty else{resume.resume(throwing:Self.invalid);return}
+                    resume.resume(returning:chunk)
+                }
+            }
+            result.append(part)
+        }
+        return result
+    }
+    private func receive()async throws->(String,UInt32,UInt32,Data) {
+        let header=try await read(24)
+        guard let length=ADBWire.length(header) else{throw Self.invalid}
+        let payload=try await read(length)
+        guard ADBWire.sum(payload)==ADBWire.word(header,16) else{throw Self.invalid}
+        return (String(decoding:header.prefix(4),as:UTF8.self),ADBWire.word(header,4),ADBWire.word(header,8),payload)
+    }
+    private func authorize()async throws {
+        try await send("CNXN",0x01000000,4096,Data("host::\0".utf8))
+        for step in 0..<3 {
+            let (command,kind,_,token)=try await receive()
+            if command=="CNXN" {return}
+            guard command=="AUTH",kind==1,token.count==20 else{throw Self.invalid}
+            let key=try identity()
+            if step==0 {
+                guard let signature=SecKeyCreateSignature(key,.rsaSignatureDigestPKCS1v15SHA1,token as CFData,nil) as Data? else{throw Self.keyError}
+                try await send("AUTH",2,0,signature)
+            } else if step==1 {
+                try await send("AUTH",3,0,publicKey(key))
+            }
+        }
+        throw Self.denied
+    }
+    private func execute(_ service:String)async throws->String {
+        let timer=DispatchWorkItem{[connection] in connection.cancel()}
+        DispatchQueue.global().asyncAfter(deadline:.now()+40,execute:timer)
+        defer {timer.cancel();connection.cancel()}
+        connection.start(queue:DispatchQueue(label:"beam.adb"))
+        try await authorize()
+        try await send("OPEN",1,0,Data(("shell:"+service+"\0").utf8))
+        var result=Data()
+        var remote:UInt32?
+        while true {
+            try Task.checkCancellation()
+            let (command,id,local,payload)=try await receive()
+            guard local==1,id>0,remote==nil || remote==id else{throw Self.invalid}
+            switch command {
+            case "OKAY":remote=id
+            case "WRTE":
+                guard remote==id,result.count+payload.count<=512_000 else{throw Self.invalid}
+                result.append(payload)
+                try await send("OKAY",1,id)
+            case "CLSE":
+                try? await send("CLSE",1,id)
+                return String(decoding:result,as:UTF8.self)
+            default:throw Self.invalid
+            }
+        }
+    }
+    func catalog()async throws->[String:String] {
+        let query="cmd package query-activities --components -a android.intent.action.MAIN -c android.intent.category."
+        let reply=try await execute(query+"LEANBACK_LAUNCHER; "+query+"LAUNCHER")
+        let entries=ADBWire.components(reply)
+        guard !entries.isEmpty else{throw BeamError.message("Стик не вернул список приложений через ADB.")}
+        return entries
+    }
+    func launch(_ component:String)async throws {
+        guard ADBWire.components(component).values.contains(component) else{throw Self.invalid}
+        let reply=try await execute("am start -a android.intent.action.MAIN -n '"+component+"'")
+        guard reply.contains("Starting:"),!reply.contains("Error"),!reply.contains("Exception") else{
+            throw BeamError.message("Не удалось запустить приложение. Обновите список на стике.")
+        }
+    }
+}

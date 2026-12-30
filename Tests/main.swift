@@ -38,3 +38,23 @@ for index in packageFrame.indices {precondition(RemotePackage.decode(packageFram
 let longLabel=[UInt8](repeating:98,count:120)
 let longFrame:[UInt8]=[162,1,136,1,10,133,1,18,120]+longLabel+[98,9]+Array("com.vk.tv".utf8)
 precondition(RemotePackage.decode(longFrame[...])=="com.vk.tv")
+precondition(!custom.usesADB)
+custom.adbPort=5555
+precondition(custom.usesADB)
+let storedStick=try JSONDecoder().decode(Device.self,from:JSONEncoder().encode(custom))
+precondition(storedStick.adbPort==5555 && storedStick.appOrder==custom.appOrder)
+let payload=Data("host::\0".utf8)
+let packet=ADBWire.packet("CNXN",0x01000000,4096,payload)
+precondition(ADBWire.length(Data(packet.prefix(24)))==payload.count)
+precondition(ADBWire.word(packet,8)==4096 && ADBWire.word(packet,16)==562)
+precondition(ADBWire.length(Data(packet.prefix(23)))==nil)
+var broken=Data(packet.prefix(24))
+broken[22] ^= 1
+precondition(ADBWire.length(broken)==nil)
+let examples="org.demo/.TV\r\norg.demo/.Main\r\nnet.media/net.media.App$Start\nbad.app/.App; id\nxyz.test/.Open'\nno activities found"
+precondition(ADBWire.components(examples)==["org.demo":"org.demo/.TV","net.media":"net.media/net.media.App$Start"])
+print("ADB packet, component filtering and settings OK")
+custom.favorites=[Tile("B","b"),Tile("A","a"),Tile("C","c")]
+custom.hidden=["b"]
+custom.appOrder=["c","b","a"]
+precondition(custom.orderedFavorites.map(\.id)==["c","a"])

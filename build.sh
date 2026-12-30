@@ -8,6 +8,8 @@ ditto "$out/build/Build/Products/Release-iphoneos/Beam.app" "$out/Payload/Beam.a
 test -x "$out/Payload/Beam.app/Beam"
 test -x "$out/Payload/Beam.app/PlugIns/BeamWidgets.appex/BeamWidgets"
 test -s "$out/Payload/Beam.app/Assets.car"
+name=$(python3 Tests/stamp_build.py "$out/Payload/Beam.app")
+echo "Сборка $name"
 (cd "$out" && zip -qry Beam.ipa Payload/Beam.app)
 unzip -tq "$out/Beam.ipa"
 python3 Tests/verify_ipa.py "$out/Beam.ipa"
@@ -15,10 +17,10 @@ cp "$out/Beam.ipa" Beam.ipa
 echo "IPA в папке проекта — $PWD/Beam.ipa"
 if [[ "$(uname -s)" == Darwin && "${CI:-}" != true ]]; then
   downloads="$HOME/Downloads"
-  destination="$downloads/Beam.ipa"
+  destination="$downloads/$name.ipa"
   number=1
   while [[ -e "$destination" || -L "$destination" ]]; do
-    destination="$downloads/Beam ($number).ipa"
+    destination="$downloads/$name ($number).ipa"
     number=$((number+1))
   done
   if mkdir -p "$downloads" && cp -n "$out/Beam.ipa" "$destination"; then

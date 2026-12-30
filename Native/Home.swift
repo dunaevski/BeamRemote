@@ -5,6 +5,22 @@ import ItsytvCore
 @MainActor final class Home:ObservableObject {
     static let shared=Home()
     @Published var house:House { didSet { persist() } }
+    @Published var consoleID:UUID?
+    var dockDevices:[Device] {
+        let devices=house.rooms.flatMap(\.devices)
+        let projectors=devices.filter{$0.kind == .projector}
+        let inputs=projectors.flatMap{p in devices.filter{$0.receiver==p.id && $0.input>0}.sorted{$0.input<$1.input}}
+        let independent=devices.filter{item in
+            guard item.kind != .projector,item.kind != .console,item.receiver==nil else{return false}
+            return item.kind != .ya || (validIP(item.host) && (try? Vault.read(item.id.uuidString)) != nil)
+        }
+        return projectors + inputs + independent
+    }
+    func activate(_ item:Device){
+        if item.kind == .projector {returnToProjector(item)}
+        else if item.input>0 && item.receiver != nil {input(item.id)}
+        else {select(item.id)}
+    }
     @Published var status="Настройте подключение"
     @Published var volume=""
     @Published var apps=[Tile]()
@@ -23,6 +39,9 @@ import ItsytvCore
     private var timer:Task<Void,Never>?
     private var epoch=0
     private var widgetData=[UUID:Snapshot]()
+    @Published var adbStatus=""
+    private var adb:StickADB?
+    private var components=[String:String]()
     private var commandQueue:Task<Void,Never>?
     var d:Device {house.selected}
     var room:Room {house.current}
@@ -45,12 +64,11 @@ import ItsytvCore
         var ids=tiles.map(\.id)
         ids.move(fromOffsets:offsets,toOffset:position)
         edit{$0.appOrder=ids}
+        snapshot(ready)
     }
-    var projector:Device? {
-        room.devices.first{$0.kind == .projector && ($0.id==d.id || $0.id==d.receiver)}
-    }
-    func returnToProjector(){
-        guard let p=projector,validIP(p.host) else{warning="Проверьте адрес проектора";return}
+    func returnToProjector(_ p:Device){
+        guard p.kind == .projector else{return}
+        guard validIP(p.host) else{select(p.id);return}
         let token=epoch
         Xiaomi.shared.request(p.host,"home",false){info,_ in
             guard token==self.epoch else{return}
@@ -85,7 +103,7 @@ import ItsytvCore
         guard let prefs=Snapshot.shared else{return}
         let list=house.rooms.compactMap { r -> Snapshot? in
             guard let device=r.active else{return nil}
-            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",favorites:device.favorites.filter{!device.hidden.contains($0.id)},sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
+            var s=Snapshot(id:r.id,name:r.name,device:device.name,status:"Нет данных",favorites:device.orderedFavorites,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
@@ -99,7 +117,7 @@ import ItsytvCore
         WidgetCenter.shared.reloadAllTimelines()
     }
     func select(_ id:UUID){
-        endHold();house.select(id);connect()
+        consoleID=nil;endHold();house.select(id);connect()
     }
     func edit(_ op:(inout Device)->Void) {
         let id=d.id;house.edit(id,op)
@@ -107,6 +125,7 @@ import ItsytvCore
     func disconnect(){
         endHold()
         epoch += 1; timer?.cancel();timer=nil;commandQueue?.cancel();commandQueue=nil
+        adb?.cancel();adb=nil;adbStatus="";components=[:]
         Stick.shared.stop();tv.disconnect();tv.stopScanning();finder.stop()
         applePairing=false;ready=false;loading=false
     }
@@ -144,7 +163,8 @@ import ItsytvCore
                 guard let self,token==self.epoch else{return}
                 self.status=info;self.ready=Stick.shared.connected(device.host);self.snapshot(self.ready)
             }
-            if (try? Vault.read(device.id.uuidString)) != nil {helper("list")}
+            if device.usesADB {loadADB()}
+            else if (try? Vault.read(device.id.uuidString)) != nil {helper("list")}
         case .ya:
             helper("list");watch(token)
         default: break
@@ -219,11 +239,15 @@ import ItsytvCore
     }
     func input(_ id:UUID) {
         let token=epoch
-        guard let item=sources.first(where:{$0.id==id}),let p=room.devices.first(where:{$0.id==item.receiver}),validIP(p.host) else{status="Проверьте адрес проектора";return}
+        guard let r=house.rooms.first(where:{$0.devices.contains{$0.id==id}}),
+              let item=r.devices.first(where:{$0.id==id && $0.input>0}),
+              let p=r.devices.first(where:{$0.id==item.receiver && $0.kind == .projector}),validIP(p.host) else{warning="Проверьте адрес проектора";return}
         Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){info,_ in
             guard token==self.epoch else{return}
-            if info=="Проектор · запрос отправлен" {self.select(item.kind == .console ? p.id:item.id)}
-            else {self.status=info}
+            if info=="Проектор · запрос отправлен" {
+                self.select(item.kind == .console ? p.id:item.id)
+                if item.kind == .console {self.consoleID=item.id}
+            } else {self.warning=info}
         }
     }
     func helper(_ cmd:String,_ pkg:String=""){
@@ -308,10 +332,46 @@ import ItsytvCore
         case .console:break
         }
     }
+    func loadADB(launch package:String?=nil){
+        guard d.usesADB else{return}
+        let device=d,token=epoch
+        adb?.cancel()
+        let client:StickADB
+        do {client=try StickADB(device)} catch {adbStatus=error.localizedDescription;loading=false;return}
+        adb=client
+        loading=true
+        adbStatus="ADB · подтвердите доступ на стике, если появится запрос"
+        Task {
+            defer {if adb===client {adb=nil;loading=false}}
+            do {
+                if let package,let component=components[package] {
+                    try await client.launch(component)
+                } else {
+                    let result=try await client.catalog()
+                    guard epoch==token,adb===client else{return}
+                    components=result
+                    apps=result.keys.filter{Shortcut.validPackage($0)}.map{Tile(Shortcut.observed($0).name,$0)}
+                        .sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
+                    if let package {
+                        guard result[package] != nil else{throw BeamError.message("Приложение не найдено на стике")}
+                        loadADB(launch:package)
+                        return
+                    }
+                }
+                guard epoch==token,adb===client else{return}
+                adbStatus="ADB · приложений на стике — "+String(apps.count)
+            } catch {
+                guard epoch==token,adb===client else{return}
+                adbStatus=error.localizedDescription
+                if package != nil {warning=adbStatus}
+            }
+        }
+    }
     func reload(){
         switch d.kind {
         case .apple:tv.fetchApps()
         case .projector:project("list")
+        case .stick where d.usesADB:loadADB()
         case .stick where (try? Vault.read(d.id.uuidString)) == nil:press("apps")
         default:helper("list")
         }
@@ -321,6 +381,7 @@ import ItsytvCore
         case .apple:tv.launchApp(bundleID:item.id)
         case .projector:project(item.id,launch:true)
         case .stick:
+            if d.usesADB && Shortcut.validPackage(item.id) {loadADB(launch:item.id);return}
             let links=["com.google.android.youtube.tv":"https://www.youtube.com/","com.netflix.ninja":"https://www.netflix.com/title","com.spotify.tv.android":"https://open.spotify.com/"]
             if item.id.hasPrefix("https://") || links[item.id] != nil {press(links[item.id] ?? item.id)}
             else if (try? Vault.read(d.id.uuidString)) != nil {helper("launch",item.id)}

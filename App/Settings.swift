@@ -12,34 +12,51 @@ struct SettingsScreen:View {
     @State private var rename:UUID?
     @State private var firstKind=Kind.ya
     @State private var pin=""
+    @State private var pairing=false
     @State private var removeRoom:UUID?
     @State private var confirmRemove=false
     var body:some View {
         NavigationStack {
             List {
-                Section("Подключение"){
+                Section("Текущий пульт"){
                     Button{draft=home.d}label:{
                         HStack{
                             SourceIcon(kind:home.d.kind)
                             VStack(alignment:.leading,spacing:4){
                                 Text(home.d.name).font(.headline)
-                                Text(home.status).font(.subheadline).foregroundStyle(.secondary)
+                                Text(home.room.name+" · "+(home.d.host.isEmpty ? "Настроить":home.d.host))
+                                    .font(.subheadline).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Image(systemName:"chevron.right").foregroundStyle(.secondary)
                         }
                     }.buttonStyle(.plain)
-                    Button{home.connect()}label:{Label("Подключить заново",systemImage:"arrow.clockwise")}
-                    if home.d.kind == .apple {
-                        ForEach(home.appleDevices){tv in
-                            Button(tv.name){home.apple(tv)}
-                        }
-                        if home.appleDevices.isEmpty {Text("Поиск Apple TV в локальной сети…").font(.footnote)}
+                    HStack{
+                        Circle().fill(home.ready ? Color.green:Color.orange).frame(width:9,height:9)
+                        Text(home.status).font(.subheadline)
+                        Spacer()
+                        Button{home.connect()}label:{Image(systemName:"arrow.clockwise").frame(width:44,height:44)}
+                            .buttonStyle(.borderless).accessibilityLabel("Подключить заново")
                     }
-                    if home.d.kind == .stick {Button("Новое сопряжение"){pin="";home.connect(pair:true)}}
-                    if home.d.kind == .stick || home.applePairing {
+                    if home.d.kind == .stick {
+                        Button{draft=home.d}label:{
+                            Label(home.d.usesADB ? "ADB · порт "+String(home.d.adbPort ?? 5555):"Подключить приложения по ADB",systemImage:"network")
+                        }
+                        if home.d.usesADB {
+                            Text(home.adbStatus).font(.footnote)
+                            Button("Обновить список по ADB"){home.reload()}.disabled(home.loading)
+                        }
+                        Button{pin="";pairing=true;home.connect(pair:true)}label:{Label("Сопрячь пульт со стиком",systemImage:"link")}
+                    }
+                    if home.d.kind == .apple {
+                        DisclosureGroup("Найти Apple TV",isExpanded:$pairing){
+                            ForEach(home.appleDevices){tv in Button(tv.name){home.apple(tv)}}
+                            if home.appleDevices.isEmpty {Text("Поиск Apple TV в локальной сети…").font(.footnote)}
+                        }
+                    }
+                    if (home.d.kind == .stick && pairing) || home.applePairing {
                         TextField("Код с экрана ТВ",text:$pin).keyboardType(.asciiCapable).autocorrectionDisabled().textInputAutocapitalization(.characters)
-                        Button("Отправить код"){home.pin(pin);pin=""}
+                        Button("Отправить код"){home.pin(pin);pin="";pairing=false}
                             .disabled(home.d.kind == .apple ? (pin.count != 4 || !pin.allSatisfy{$0.isNumber}):(pin.utf8.count != 6 || !pin.allSatisfy{$0.isHexDigit}))
                     }
                 }
@@ -47,45 +64,24 @@ struct SettingsScreen:View {
                     NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
                     Button{library=true}label:{Label("Приложения и избранное",systemImage:"square.grid.2x2.fill")}
                 }
-                ForEach(home.house.rooms){r in
-                    Section {
-                        ForEach(r.devices){item in
-                            HStack{
-                                Button {if item.kind == .console{draft=item}else{home.select(item.id);pin=""}}label:{
-                                    Label(item.name,systemImage:item.kind.symbol).foregroundStyle(Color.primary)
-                                    if item.id==home.d.id {Image(systemName:"checkmark")}
-                                }.buttonStyle(.borderless)
-                                Spacer()
-                                Button {draft=item}label:{Image(systemName:"info.circle").frame(width:44,height:44)}.buttonStyle(.borderless).accessibilityLabel("Изменить "+item.name)
-                            }
-                        }
-                        if r.id==home.room.id {
-                            Menu("Добавить устройство"){
-                                ForEach(Kind.allCases){ k in Button(k.title){draft=Device(k)} }
-                            }
-                        }
-                    } header:{
-                        HStack{
-                            Text(r.name); Spacer()
-                            Menu {
-                                Button("Переименовать"){roomName=r.name;rename=r.id;newRoom=true}
-                                if home.house.rooms.count>1 {
-                                    Button("Удалить комнату",role:.destructive){removeRoom=r.id;confirmRemove=true}
-                                }
-                            }label:{Image(systemName:"ellipsis.circle").frame(width:44,height:44)}
-                        }
+                Section("Дом"){
+                    NavigationLink{roomList}label:{
+                        Label("Комнаты и устройства",systemImage:"house.fill")
                     }
+                    NavigationLink{BackupScreen(home:home)}label:{Label("Резервная копия",systemImage:"externaldrive.fill")}
                 }
-                Button{roomName="";rename=nil;newRoom=true}label:{Label("Добавить комнату",systemImage:"plus.circle.fill")}
                 Section {
                     LabeledContent("Данные виджета",value:Snapshot.shared==nil ? "Нет доступа":"Доступны")
                 } header:{Text("Виджеты")} footer:{
                     Text(Snapshot.shared==nil ? "Команды открывают последний пульт. Для названий и комнат в GBox сохраните расширение и общую App Group в обоих профилях.":"Beam сохраняет состояние при подключении. Виджет показывает давность данных и открывает Beam для выполнения команд.")
                 }
-                Section {
-                    NavigationLink{BackupScreen(home:home)}label:{Label("Резервная копия",systemImage:"externaldrive.fill")}
+                Section("О приложении"){
+                    LabeledContent("Версия",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")
+                    LabeledContent("Сборка",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")
+                    Text(Bundle.main.bundleIdentifier ?? "").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
+            .onChange(of:home.d.id){_,_ in pairing=false;pin=""}
             .navigationTitle("Настройки")
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
             .sheet(isPresented:$library){Library(home:home)}
@@ -122,12 +118,47 @@ struct SettingsScreen:View {
             }
         }
     }
+    private var roomList:some View {
+        List {
+                ForEach(home.house.rooms){r in
+                    Section {
+                        ForEach(r.devices){item in
+                            HStack{
+                                Button {if item.kind == .console{draft=item}else{home.select(item.id);pin=""}}label:{
+                                    Label(item.name,systemImage:item.kind.symbol).foregroundStyle(Color.primary)
+                                    if item.id==home.d.id {Image(systemName:"checkmark")}
+                                }.buttonStyle(.borderless)
+                                Spacer()
+                                Button {draft=item}label:{Image(systemName:"info.circle").frame(width:44,height:44)}.buttonStyle(.borderless).accessibilityLabel("Изменить "+item.name)
+                            }
+                        }
+                        if r.id==home.room.id {
+                            Menu("Добавить устройство"){
+                                ForEach(Kind.allCases){ k in Button(k.title){draft=Device(k)} }
+                            }
+                        }
+                    } header:{
+                        HStack{
+                            Text(r.name); Spacer()
+                            Menu {
+                                Button("Переименовать"){roomName=r.name;rename=r.id;newRoom=true}
+                                if home.house.rooms.count>1 {
+                                    Button("Удалить комнату",role:.destructive){removeRoom=r.id;confirmRemove=true}
+                                }
+                            }label:{Image(systemName:"ellipsis.circle").frame(width:44,height:44)}
+                        }
+                    }
+                }
+                Button{roomName="";rename=nil;newRoom=true}label:{Label("Добавить комнату",systemImage:"plus.circle.fill")}
+        }.navigationTitle("Комнаты и устройства").navigationBarTitleDisplayMode(.inline)
+    }
 }
 
 struct DeviceEditor:View {
     @ObservedObject var home:Home
     @State var value:Device
     @State private var code=""
+    @State private var port=""
     @State private var error=""
     @State private var deleting=false
     @State private var forget=false
@@ -151,7 +182,25 @@ struct DeviceEditor:View {
                     }
                     if value.kind == .apple {Text("Сохраните устройство и выберите Apple TV в списке обнаруженных устройств.").font(.footnote)}
                 }
-                if value.helper {
+                if value.kind == .stick {
+                    Section {
+                        Toggle("Приложения через ADB",isOn:Binding(
+                            get:{value.usesADB},
+                            set:{on in
+                                value.adbPort=on ? 5555:nil
+                                port=on ? "5555":""
+                            }))
+                        if value.usesADB {
+                            HStack{
+                                Text("Порт")
+                                TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                            }
+                        }
+                    } header:{Text("TV Stick без APK")} footer:{
+                        Text("Включите сетевую отладку на стике, сохраните и подтвердите ключ Beam на телевизоре. Только классический ADB в доверенной сети. Порт сопряжения по коду не поддерживается.")
+                    }.onAppear{if port.isEmpty,let n=value.adbPort {port=String(n)}}
+                }
+                if value.helper && !value.usesADB {
                     Section {
                         SecureField("Код из Beam TV",text:$code).textInputAutocapitalization(.characters).autocorrectionDisabled()
                         if (try? Vault.read(value.id.uuidString)) != nil {Toggle("Удалить сохранённый код",isOn:$forget)}
@@ -198,16 +247,20 @@ struct DeviceEditor:View {
     func save(){
         guard !value.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,value.host.isEmpty || validIP(value.host) else{error="Проверьте название и IPv4";return}
         if value.kind == .console && value.receiver==nil {error="Для Switch нужен вход проектора";return}
+        if value.usesADB {
+            guard validIP(value.host),let number=UInt16(port),number>0 else{error="Проверьте IP и порт ADB";return}
+            value.adbPort=number
+        }
         var h=home.house
         if exists {h.edit(value.id){$0=value}} else {h.rooms[index].devices.append(value)}
         guard h.valid else {error="Этот HDMI уже занят. Выберите другой вход.";return}
         do {
-            if !code.isEmpty {
+            if !value.usesADB && !code.isEmpty {
                 guard let bytes=CodeFormat.parse(code) else{error="Нужно 32 символа 0–9 и A–F";return}
                 try Vault.write(bytes,value.id.uuidString)
-            } else if forget {Vault.remove(value.id.uuidString)}
+            } else if !value.usesADB && forget {Vault.remove(value.id.uuidString)}
         } catch {self.error=error.localizedDescription;return}
-        h.select(value.id);home.house=h;home.connect();dismiss()
+        home.house=h;home.select(value.id);dismiss()
     }
 }
 
@@ -232,11 +285,6 @@ struct LayoutEditor:View {
                     items.move(fromOffsets:a,toOffset:b)
                     home.edit{$0.buttonOrder=items.map(\.id)}
                 }
-            }
-            Section("Избранное"){
-                ForEach(home.d.favorites){tile in Text(tile.name)}
-                    .onMove{a,b in home.edit{$0.favorites.move(fromOffsets:a,toOffset:b)}}
-                    .onDelete{a in home.edit{$0.favorites.remove(atOffsets:a)}}
             }
         }.toolbar{EditButton()}.navigationTitle("Вид пульта").onDisappear{home.snapshot(home.ready)}
     }

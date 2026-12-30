@@ -1,5 +1,7 @@
 """Use small in-memory archives to check rejection of incomplete widget builds."""
 import io
+import tempfile
+from stamp_build import stamp
 import plistlib
 import unittest
 import zipfile
@@ -25,6 +27,25 @@ def fixture(widget=True, suffix=".widgets"):
 
 
 class TestPackaging(unittest.TestCase):
+    def test_update(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            extension=root / "PlugIns/BeamWidgets.appex"
+            extension.mkdir(parents=True)
+            files=[root/"Info.plist",extension/"Info.plist"]
+            for dest, source in zip(files, ["Info.plist","Widgets/Info.plist"]):
+                dest.write_bytes(Path(source).read_bytes())
+            previous=(0,)
+            for _ in range(2):
+                name=stamp(root,root/"counter")
+                app, widget=[plistlib.loads(p.read_bytes()) for p in files]
+                number=app["CFBundleVersion"]
+                self.assertEqual(number,widget["CFBundleVersion"])
+                self.assertTrue(name.endswith(number))
+                current=tuple(map(int,number.split(".")))
+                self.assertGreater(current,previous)
+                previous=current
+
     def test_widget(self):
         verify(fixture())
 

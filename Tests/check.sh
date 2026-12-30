@@ -2,5 +2,5 @@
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
-xcrun swiftc Shared/House.swift Vendor/Network/CommandNetwork/{SecondConfigurationResponse,VolumeLevel}.swift Tests/main.swift -o "$tmp/BeamTests"
+xcrun swiftc Shared/House.swift Native/ADBWire.swift Vendor/Network/CommandNetwork/{SecondConfigurationResponse,VolumeLevel}.swift Tests/main.swift -o "$tmp/BeamTests"
 "$tmp/BeamTests"

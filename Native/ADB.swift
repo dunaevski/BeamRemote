@@ -95,13 +95,15 @@ final class StickADB {
         }
         throw Self.denied
     }
-    private func execute(_ service:String)async throws->String {
+    private func execute(_ service:String,input:Data=Data())async throws->String {
         let timer=DispatchWorkItem{[connection] in connection.cancel()}
         DispatchQueue.global().asyncAfter(deadline:.now()+40,execute:timer)
         defer {timer.cancel();connection.cancel()}
         connection.start(queue:DispatchQueue(label:"beam.adb"))
         try await authorize()
-        try await send("OPEN",1,0,Data(("shell:"+service+"\0").utf8))
+        let mode=input.isEmpty ? "shell:":"exec:"
+        var offset=0
+        try await send("OPEN",1,0,Data((mode+service+"\0").utf8))
         var result=Data()
         var remote:UInt32?
         while true {
@@ -109,9 +111,15 @@ final class StickADB {
             let (command,id,local,payload)=try await receive()
             guard local==1,id>0,remote==nil || remote==id else{throw Self.invalid}
             switch command {
-            case "OKAY":remote=id
+            case "OKAY":
+                remote=id
+                if offset<input.count {
+                    let end=min(input.count,offset+4096)
+                    try await send("WRTE",1,id,input.subdata(in:offset..<end))
+                    offset=end
+                }
             case "WRTE":
-                guard remote==id,result.count+payload.count<=512_000 else{throw Self.invalid}
+                guard remote==id,result.count+payload.count<=12_000_000 else{throw Self.invalid}
                 result.append(payload)
                 try await send("OKAY",1,id)
             case "CLSE":
@@ -121,12 +129,30 @@ final class StickADB {
             }
         }
     }
-    func catalog()async throws->[String:String] {
-        let query="cmd package query-activities --components -a android.intent.action.MAIN -c android.intent.category."
-        let reply=try await execute(query+"LEANBACK_LAUNCHER; "+query+"LAUNCHER")
-        let entries=ADBWire.components(reply)
-        guard !entries.isEmpty else{throw BeamError.message("Стик не вернул список приложений через ADB.")}
-        return entries
+    func catalog(icons:Bool)async throws->StickCatalog {
+        let query="cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category."
+        let list=query+"LEANBACK_LAUNCHER; "+query+"LAUNCHER; "+query+"HOME -p com.mitv.tvhome.atv"
+        var script=list
+        var utility=Data()
+        if icons,let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+           let bytes=try? Data(contentsOf:url),bytes.starts(with:Data("dex\n".utf8)),bytes.count<65_536 {
+            utility=bytes
+            // Only a bundled utility and a per-run temp path. No catalog field
+            // or user input is ever interpolated into this operation.
+            let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
+            script="""
+            umask 077
+            trap 'rm -f \(file)' EXIT
+            dd bs=1 count=\(bytes.count) of=\(file) 2>/dev/null && chmod 400 \(file)
+            \(list)
+            if [ "$(wc -c < \(file))" -eq \(bytes.count) ]; then
+              CLASSPATH=\(file) app_process /system/bin BeamCatalog
+            fi
+            """
+        }
+        let catalog=StickCatalog(try await execute(script,input:utility))
+        guard !catalog.components.isEmpty else{throw BeamError.message("Стик не вернул список приложений через ADB.")}
+        return catalog
     }
     func launch(_ component:String)async throws {
         guard ADBWire.components(component).values.contains(component) else{throw Self.invalid}

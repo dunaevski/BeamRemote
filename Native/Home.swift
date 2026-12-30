@@ -32,6 +32,10 @@ import ItsytvCore
     @Published var ready=false
     @Published var appleDevices=[AppleTVDevice]()
     @Published var applePairing=false
+    @Published var showLibrary=false
+    @Published var manualSource:Device?
+    private var switching=UUID()
+    private var projectorGesture=false
     @Published var warning=""
     @Published var loading=false
     private let finder=Discovery()
@@ -41,6 +45,7 @@ import ItsytvCore
     private var widgetData=[UUID:Snapshot]()
     @Published var adbStatus=""
     private var adb:StickADB?
+    private(set) var stickIcons=[String:Data]()
     private var components=[String:String]()
     private var commandQueue:Task<Void,Never>?
     var d:Device {house.selected}
@@ -70,6 +75,7 @@ import ItsytvCore
         guard p.kind == .projector else{return}
         guard validIP(p.host) else{select(p.id);return}
         let token=epoch
+        switching=UUID()
         Xiaomi.shared.request(p.host,"home",false){info,_ in
             guard token==self.epoch else{return}
             if info=="Проектор · запрос отправлен"{self.select(p.id)}
@@ -125,7 +131,7 @@ import ItsytvCore
     func disconnect(){
         endHold()
         epoch += 1; timer?.cancel();timer=nil;commandQueue?.cancel();commandQueue=nil
-        adb?.cancel();adb=nil;adbStatus="";components=[:]
+        adb?.cancel();adb=nil;adbStatus="";components=[:];stickIcons=[:]
         Stick.shared.stop();tv.disconnect();tv.stopScanning();finder.stop()
         applePairing=false;ready=false;loading=false
     }
@@ -242,12 +248,24 @@ import ItsytvCore
         guard let r=house.rooms.first(where:{$0.devices.contains{$0.id==id}}),
               let item=r.devices.first(where:{$0.id==id && $0.input>0}),
               let p=r.devices.first(where:{$0.id==item.receiver && $0.kind == .projector}),validIP(p.host) else{warning="Проверьте адрес проектора";return}
+        let request=UUID()
+        switching=request
         Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){info,_ in
-            guard token==self.epoch else{return}
-            if info=="Проектор · запрос отправлен" {
+            guard token==self.epoch,self.switching==request else{return}
+            Task { @MainActor in
+                var accepted=info=="Проектор · запрос отправлен"
+                if !accepted && item.input==3 {
+                    accepted=await ProjectorKey.send(245,host:p.host,hold:false)
+                }
+                guard token==self.epoch,self.switching==request else{return}
+                guard accepted else{
+                    self.manualSource=item
+                    self.warning="HDMI "+String(item.input)+" · "+info+". Можно выбрать вход вручную и открыть пульт."
+                    return
+                }
                 self.select(item.kind == .console ? p.id:item.id)
                 if item.kind == .console {self.consoleID=item.id}
-            } else {self.warning=info}
+            }
         }
     }
     func helper(_ cmd:String,_ pkg:String=""){
@@ -281,7 +299,37 @@ import ItsytvCore
     private var held:(id:UUID,key:String)?
     private var repeatPending=false
     private var repeating:Task<Void,Never>?
+    func projectorHold(_ key:String){
+        guard d.kind == .projector,!projectorGesture else{return}
+        let token=epoch,host=d.host
+        projectorGesture=true
+        Task {
+            defer {projectorGesture=false}
+            let ok=await ProjectorKey.send(key=="home" ? 3:82,host:host,hold:true)
+            guard epoch==token,!ok else{return}
+            if key=="home" {showLibrary=true}
+            else if let settings=apps.first(where:{["com.xiaomi.mitv.settings","com.android.settings","com.mitv.settings"].contains($0.id)}) {
+                launch(settings)
+            } else {warning="MiLink не ответил на удержание. Откройте настройки проектора с родного пульта."}
+        }
+    }
+    func patchWall(){
+        let ids=["com.mitv.tvhome.atv","com.mitv.tvhome","com.xiaomi.mitv.tvhome"]
+        if let app=apps.first(where:{ids.contains($0.id) || $0.name.localizedCaseInsensitiveContains("PatchWall")}) {
+            launch(app)
+        } else if d.usesADB {
+            if let id=ids.first(where:{components[$0] != nil}) {loadADB(launch:id)}
+            else {loadADB(launch:ids[0])}
+        } else {
+            warning="Для запуска PatchWall подключите список приложений через ADB или Beam TV и обновите его."
+        }
+    }
     func beginHold(_ key:String,id:UUID){
+        if d.kind == .projector && (key=="home" || key=="menu") {
+            endHold()
+            projectorHold(key)
+            return
+        }
         guard ready else{return}
         endHold()
         switch d.kind {
@@ -332,7 +380,7 @@ import ItsytvCore
         case .console:break
         }
     }
-    func loadADB(launch package:String?=nil){
+    func loadADB(launch package:String?=nil,plain:Bool=false){
         guard d.usesADB else{return}
         let device=d,token=epoch
         adb?.cancel()
@@ -347,21 +395,32 @@ import ItsytvCore
                 if let package,let component=components[package] {
                     try await client.launch(component)
                 } else {
-                    let result=try await client.catalog()
+                    let result=try await client.catalog(icons:device.adbIcons==true && !plain && package==nil)
                     guard epoch==token,adb===client else{return}
-                    components=result
-                    apps=result.keys.filter{Shortcut.validPackage($0)}.map{Tile(Shortcut.observed($0).name,$0)}
+                    components=result.components
+                    if package==nil {stickIcons=result.icons}
+                    let revision=UUID().uuidString
+                    apps=components.keys.filter{Shortcut.validPackage($0)}.map{pkg in
+                        Tile(result.names[pkg] ?? Shortcut.observed(pkg).name,pkg,result.icons[pkg]==nil ? nil:revision)
+                    }
                         .sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
                     if let package {
-                        guard result[package] != nil else{throw BeamError.message("Приложение не найдено на стике")}
+                        guard components[package] != nil else{throw BeamError.message("Приложение не найдено на стике")}
                         loadADB(launch:package)
                         return
                     }
                 }
                 guard epoch==token,adb===client else{return}
-                adbStatus="ADB · приложений на стике — "+String(apps.count)
+                adbStatus="ADB · приложений — "+String(apps.count)
+                if device.adbIcons==true {
+                    adbStatus += stickIcons.isEmpty ? " · значки недоступны":" · значков — "+String(stickIcons.count)
+                } else {adbStatus += " · значки выключены"}
             } catch {
                 guard epoch==token,adb===client else{return}
+                if device.adbIcons==true && !plain && package==nil {
+                    loadADB(plain:true)
+                    return
+                }
                 adbStatus=error.localizedDescription
                 if package != nil {warning=adbStatus}
             }

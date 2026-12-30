@@ -12,6 +12,7 @@ from verify_ipa import verify
 def fixture(widget=True, suffix=".widgets"):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
+        archive.write("Android/catalog/BeamCatalog.dex","Payload/Beam.app/BeamCatalog.dex")
         for folder, executable, source, identifier in [
             ("", "Beam", "Info.plist", "local.beam.xiaomiremote"),
             ("PlugIns/BeamWidgets.appex/", "BeamWidgets", "Widgets/Info.plist", "local.beam.xiaomiremote" + suffix)

@@ -191,6 +191,9 @@ struct DeviceEditor:View {
                                 port=on ? "5555":""
                             }))
                         if value.usesADB {
+                            Toggle("Названия и значки со стика",isOn:Binding(
+                                get:{value.adbIcons==true},set:{value.adbIcons=$0}))
+                            Text("Для чтения значков Beam временно запускает BeamCatalog через ADB без установки APK. После завершения файл удаляется.").font(.footnote).foregroundStyle(.secondary)
                             HStack{
                                 Text("Порт")
                                 TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)

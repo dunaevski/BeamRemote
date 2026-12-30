@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main struct BeamApp: App {
     var body: some Scene { WindowGroup { Console() } }
@@ -9,6 +10,9 @@ struct Shortcut: Identifiable {
     let id: String
     init(_ title:String,_ package:String) { name = title; id = package }
     static let known = [
+        "com.mitv.tvhome.atv":"PatchWall","com.mitv.tvhome":"PatchWall",
+        "ru.ivi.client":"Иви","ru.okko.tv":"Okko","com.liskovsoft.smarttubetv.beta":"SmartTube",
+        "com.liskovsoft.smarttubetv":"SmartTube","ru.rutube.app":"RUTUBE","com.vk.tv":"VK Видео",
         "com.google.android.youtube.tv":"YouTube", "com.netflix.ninja":"Netflix",
         "com.spocky.projengmenu":"Projectivy", "com.spotify.tv.android":"Spotify",
         "com.amazon.amazonvideo.livingroom":"Prime Video", "org.videolan.vlc":"VLC",
@@ -42,7 +46,7 @@ import ItsytvCore
 import UniformTypeIdentifiers
 
 enum RemoteButton:String,Identifiable,CaseIterable {
-    case back,home,menu,play,projectivy
+    case back,home,menu,play,projectivy,patchwall
     var id:String{rawValue}
     var title:String {
         switch self {
@@ -50,7 +54,8 @@ enum RemoteButton:String,Identifiable,CaseIterable {
         case .home:return "Домой"
         case .menu:return "Меню"
         case .play:return "Пауза или воспроизведение"
-        case .projectivy:return "Projectivy"
+        case .projectivy:return "Все приложения"
+        case .patchwall:return "PatchWall"
         }
     }
     var symbol:String {
@@ -60,6 +65,7 @@ enum RemoteButton:String,Identifiable,CaseIterable {
         case .menu:return "line.3.horizontal"
         case .play:return "playpause.fill"
         case .projectivy:return "square.grid.2x2.fill"
+        case .patchwall:return "rectangle.3.group.fill"
         }
     }
 }
@@ -67,7 +73,7 @@ extension Device {
     var buttons:[RemoteButton] {
         let defaults:[RemoteButton]
         switch kind {
-        case .stick:defaults=[.back,.home,.menu,.play]
+        case .stick:defaults=[.back,.home,.menu,.play,.patchwall]
         case .projector:defaults=[.back,.home,.menu,.projectivy]
         default:defaults=[.back,.home,.play]
         }
@@ -82,7 +88,6 @@ struct Console:View {
     @Namespace private var selection
     @State private var power=false
     @State private var settings=false
-    @State private var library=false
     @State private var feedback=0
     @GestureState private var touching=false
     @State private var padTask:Task<Void,Never>?
@@ -123,8 +128,10 @@ struct Console:View {
         .background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())
         .safeAreaInset(edge:.bottom){dock}
         .sensoryFeedback(.selection,trigger:feedback)
-        .onAppear{home.connect()}
+        .onAppear{UIApplication.shared.isIdleTimerDisabled = phase == .active;home.connect()}
+        .onDisappear{UIApplication.shared.isIdleTimerDisabled=false}
         .onChange(of:phase){_,value in
+            UIApplication.shared.isIdleTimerDisabled = value == .active
             if value != .active {home.endHold()}
             if value == .active && !settings && !home.ready {home.connect()}
             if value == .background {home.disconnect()}
@@ -132,17 +139,20 @@ struct Console:View {
         .onOpenURL { url in
             guard url.scheme=="beamremote", url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
-            settings=false;library=false;home.select(device.id)
+            settings=false;home.showLibrary=false;home.select(device.id)
         }
         .sheet(isPresented:$settings){SettingsScreen(home:home)}
-        .sheet(isPresented:$library){Library(home:home)}
+        .sheet(isPresented:$home.showLibrary){Library(home:home)}
         .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
             if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
             Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}
             Button("Отмена",role:.cancel){}
         }
-        .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning=""}})){
-            Button("OK"){home.warning=""}
+        .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning="";home.manualSource=nil}})){
+            if let source=home.manualSource,source.kind != .console {
+                Button("Открыть пульт "+source.name){home.select(source.id)}
+            }
+            Button("Закрыть",role:.cancel){home.warning="";home.manualSource=nil}
         } message:{Text(home.warning)}
     }
     private var header:some View {
@@ -265,16 +275,21 @@ struct Console:View {
             .remoteKey(key,title,home)
     }
     private var actions:some View {
-        HStack(spacing:10){
+        HStack(spacing:6){
             ForEach(home.d.buttons.filter{!home.d.disabled.contains($0.rawValue)}){key in
-                if key == .projectivy {
-                    Button {home.launch(Tile("Projectivy","com.spocky.projengmenu"))} label:{
-                        Image(systemName:key.symbol).frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
+                if key == .projectivy || key == .patchwall {
+                    Button {
+                        if key == .projectivy {home.showLibrary=true}
+                        else {home.patchWall()}
+                    } label:{
+                        Image(systemName:key.symbol).font(.title3.weight(.semibold))
+                            .foregroundStyle(key == .patchwall ? Color.orange:Color.accentColor)
+                            .frame(width:50,height:50).background(surface,in:Circle()).frame(maxWidth:.infinity)
                     }.accessibilityLabel(key.title)
                 } else {
                     if home.d.kind == .stick || home.d.kind == .projector {
                         Image(systemName:key.symbol).font(.title3.weight(.semibold))
-                            .frame(width:56,height:56).background(surface,in:Circle())
+                            .frame(width:50,height:50).background(surface,in:Circle())
                             .remoteKey(key.id,key.title,home).frame(maxWidth:.infinity)
                     } else {
                         keyButton(key.id,home.d.kind == .apple && key == .home ? "tv":key.symbol,key.title)
@@ -318,19 +333,16 @@ struct Console:View {
         HStack(spacing:0){
             ForEach(items){item in
                 Button{home.activate(item)}label:{
-                    VStack(spacing:0){
-                        SourceIcon(kind:item.kind).scaleEffect(0.82).frame(height:32)
-                        Text(item.input>0 ? "HDMI "+String(item.input):item.kind == .ya ? "Яндекс":item.name)
-                            .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    .frame(minWidth:62,maxWidth:compact ? 72:.infinity,minHeight:54)
+                    SourceIcon(kind:item.kind,returning:item.kind == .projector && active != item.id)
+                        .foregroundStyle(active==item.id ? Color.accentColor:Color.primary)
+                        .frame(minWidth:48,maxWidth:compact ? 64:.infinity,minHeight:50)
                     .background{
                         if active==item.id {
                             selectedSurface.matchedGeometryEffect(id:"source",in:selection)
                         }
                     }.contentShape(Capsule())
                 }.buttonStyle(.plain).id(item.id)
-                .accessibilityLabel(item.name+(item.input>0 ? ", HDMI "+String(item.input):""))
+                .accessibilityLabel(item.kind == .projector && active != item.id ? "Вернуться на проектор":item.name+(item.input>0 ? ", HDMI "+String(item.input):""))
                 .accessibilityAddTraits(active==item.id ? .isSelected:[])
             }
         }.animation(.snappy,value:active)
@@ -347,7 +359,7 @@ struct Console:View {
     }
     private var strip:some View {
         VStack(alignment:.leading,spacing:4){
-            Button{library=true} label:{
+            Button{home.showLibrary=true} label:{
                 HStack{
                     Text("Приложения").font(.headline).foregroundStyle(Color.primary)
                     Spacer()
@@ -356,8 +368,12 @@ struct Console:View {
                     Image(systemName:"chevron.right").font(.caption.bold())
                 }.frame(minHeight:44)
             }
-            if home.d.usesADB && home.visible.isEmpty {
-                Text(home.adbStatus).font(.footnote).foregroundStyle(.secondary)
+            if home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil {
+                Button("Только недавние · подключить список"){settings=true}.font(.footnote)
+            } else if home.d.usesADB {
+                Button{settings=true}label:{
+                    Label(home.adbStatus,systemImage:"info.circle").font(.footnote)
+                }
             } else if home.visible.isEmpty {
                 Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
             }
@@ -382,6 +398,7 @@ struct AppArt:View {
     let tile:Tile
     @State private var image:UIImage?
     private static let cache=NSCache<NSString,UIImage>()
+    private var imageID:String {device.id.uuidString+tile.id+(device.usesADB ? (tile.icon ?? "adb"):"")}
     var body:some View {
         ZStack {
             if let image {Image(uiImage:image).resizable().scaledToFit()}
@@ -395,8 +412,8 @@ struct AppArt:View {
                 }
             }
         }.frame(width:50,height:50).clipShape(RoundedRectangle(cornerRadius:13))
-        .task(id:device.id.uuidString+tile.id){
-            let key=(device.id.uuidString+tile.id) as NSString
+        .task(id:imageID){
+            let key=imageID as NSString
             image=Self.cache.object(forKey:key)
             guard image==nil else{return}
             var data:Data?
@@ -404,6 +421,8 @@ struct AppArt:View {
                 data=await withCheckedContinuation{continuation in
                     AppIconFetcher.fetchIconData(bundleID:tile.id,name:tile.name){continuation.resume(returning:$0)}
                 }
+            }else if device.usesADB,device.id==Home.shared.d.id,let icon=Home.shared.stickIcons[tile.id] {
+                data=icon
             }else if device.helper,!device.usesADB,let code=try? Vault.read(device.id.uuidString){
                 data=try? await BridgeClient.send(device.host,code,"icon",tile.id).icon
             }else if device.kind == .projector,let icon=tile.icon,let u=URL(string:icon),
@@ -572,23 +591,20 @@ private struct KeyGesture:ViewModifier {
 
 struct SourceIcon:View {
     let kind:Kind
+    var returning=false
+    private var symbol:String {
+        if returning {return "arrow.uturn.backward"}
+        switch kind {
+        case .projector:return "videoprojector"
+        case .console:return "gamecontroller"
+        case .stick:return "av.remote"
+        case .apple:return "appletv"
+        case .ya:return "tv"
+        }
+    }
     var body:some View {
-        ZStack{
-            switch kind {
-            case .console:
-                HStack(spacing:2){
-                    Capsule().fill(Color.cyan).frame(width:9,height:25).overlay{Circle().frame(width:5).offset(y:-5)}
-                    RoundedRectangle(cornerRadius:2).frame(width:20,height:20)
-                    Capsule().fill(Color.red).frame(width:9,height:25).overlay{Circle().frame(width:5).offset(y:5)}
-                }
-            case .stick:
-                HStack(spacing:0){
-                    RoundedRectangle(cornerRadius:5).fill(.black.gradient).frame(width:29,height:16)
-                        .overlay{Text("mi").font(.caption2.bold()).foregroundStyle(.orange)}
-                    Rectangle().fill(.gray.gradient).frame(width:8,height:10)
-                }.rotationEffect(.degrees(-32))
-            default:Image(systemName:kind.symbol).font(.title2)
-            }
-        }.frame(width:48,height:44).accessibilityHidden(true)
+        Image(systemName:symbol).symbolRenderingMode(.monochrome)
+            .font(.system(size:23,weight:.medium)).frame(width:44,height:44)
+            .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
     }
 }

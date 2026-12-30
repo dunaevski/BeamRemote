@@ -58,3 +58,19 @@ custom.favorites=[Tile("B","b"),Tile("A","a"),Tile("C","c")]
 custom.hidden=["b"]
 custom.appOrder=["c","b","a"]
 precondition(custom.orderedFavorites.map(\.id)==["c","a"])
+let hdmi3=MiLinkWire.packet(key:245,sequence:1,up:false)
+precondition(hdmi3.count==68 && hdmi3.prefix(10).elementsEqual([4,0,65,1,0,0,0,1,0,58]))
+precondition(hdmi3[20..<25].elementsEqual([3,0,0,0,245]))
+let menu=MiLinkWire.packet(key:82,sequence:2,up:false,repeats:1)
+precondition(menu[24]==82 && menu[34]==1 && menu[39]==128)
+let release=MiLinkWire.packet(key:3,sequence:10,up:true,repeats:9)
+precondition(release[19]==1 && release[34]==0 && release[39]==0)
+let response=Data([4,0,5,2,0,0,0,1])
+precondition(MiLinkWire.acknowledged(response,sequence:1))
+precondition(!MiLinkWire.acknowledged(response,sequence:2))
+precondition(!MiLinkWire.acknowledged(Data(response.prefix(7)),sequence:1))
+let testIcon=Data([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,96,0,0,0,96,0])
+let catalogReply="org.demo/.Activity\r\nBEAM\torg.demo/org.demo.Activity\t"+Data("Кино".utf8).base64EncodedString()+"\t"+testIcon.base64EncodedString()+"\norg.test/.Main\nBEAM\tbad.app/.App'\tAAAA\t\n"
+let testCatalog=StickCatalog(catalogReply)
+precondition(testCatalog.components.count==2 && testCatalog.names["org.demo"]=="Кино" && testCatalog.icons["org.demo"]==testIcon)
+print("MiLink packets, HDMI 3, long presses and ADB icon data OK")

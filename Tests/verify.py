@@ -25,6 +25,8 @@ for target in targets:
             for file in Path(directory).rglob('*.swift'):assert str(file) in files,file
         assert target['dependencies'] and target['packageProductDependencies']
         assert 'Assets.xcassets' in files
+        assert 'Android/catalog/BeamCatalog.dex' in files
+        assert Path('Android/catalog/BeamCatalog.dex').read_bytes().startswith(b'dex\n')
 app,widget=[plistlib.loads(Path(p).read_bytes()) for p in ['Info.plist','Widgets/Info.plist']]
 for key in ['CFBundleVersion','CFBundleShortVersionString','BeamGroup']:assert app[key]==widget[key]
 folder=Path('Assets.xcassets/AppIcon.appiconset')

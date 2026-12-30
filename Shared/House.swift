@@ -38,6 +38,7 @@ struct Device:Identifiable,Codable,Hashable {
     var service = ""
     var appleID = ""
     var favorites:[Tile] = []
+    var adbIcons:Bool?
     var adbPort:UInt16?
     var usesADB:Bool {kind == .stick && (adbPort ?? 0)>0}
     var appOrder:[String]?

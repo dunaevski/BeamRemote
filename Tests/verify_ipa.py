@@ -21,6 +21,7 @@ def verify(path):
 
         app = bundle(base, "Beam")
         widget = bundle(extension, "BeamWidgets")
+        require(archive.read(base + "BeamCatalog.dex").startswith(b"dex\n"), "Missing Android catalog reader")
         require(widget["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension",
                 "Not a WidgetKit extension")
         app_id = app["CFBundleIdentifier"]

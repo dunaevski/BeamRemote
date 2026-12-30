@@ -31,3 +31,24 @@ enum ADBWire {
         return apps
     }
 }
+
+struct StickCatalog {
+    var components:[String:String]
+    var names=[String:String]()
+    var icons=[String:Data]()
+    init(_ text:String){
+        components=ADBWire.components(text)
+        for line in text.split(whereSeparator:{$0.isNewline}) where line.hasPrefix("BEAM\t") {
+            let fields=line.split(separator:"\t",omittingEmptySubsequences:false)
+            guard fields.count==4,let entry=ADBWire.components(String(fields[1])).first else{continue}
+            components[entry.key]=entry.value
+            if fields[2].count<2048,let bytes=Data(base64Encoded:String(fields[2])),
+               let name=String(data:bytes,encoding:.utf8),!name.isEmpty {
+                names[entry.key]=String(name.prefix(128))
+            }
+            if fields[3].count<100_000,let bytes=Data(base64Encoded:String(fields[3])),
+               bytes.starts(with:[137,80,78,71,13,10,26,10]),bytes.count>24,
+               bytes[16..<24].elementsEqual([0,0,0,96,0,0,0,96]) {icons[entry.key]=bytes}
+        }
+    }
+}

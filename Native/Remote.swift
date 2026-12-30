@@ -56,7 +56,8 @@ final class Xiaomi: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                 DispatchQueue.main.async { done(message,items) }
             }
             guard let http = response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else {
-                finish(error?.localizedDescription ?? "Ошибка HTTP проектора"); return
+                let code=(response as? HTTPURLResponse)?.statusCode
+                finish(error?.localizedDescription ?? code.map{"Проектор · HTTP "+String($0)} ?? "Нет ответа от проектора"); return
             }
             let json = (try? JSONSerialization.jsonObject(with:data ?? Data())) as? [String:Any]
             if let status = json?["status"] as? Int, status != 0 {
@@ -213,5 +214,44 @@ final class TVUpdates {
                 report(nil,Int(n),Int(maxValue))
             }
         }
+    }
+}
+
+// Short, bounded MiLink gesture for firmware where the HTTP controller
+// cannot represent a long press or rejects HDMI 3.
+enum ProjectorKey {
+    static func send(_ key:UInt32,host:String,hold:Bool)async->Bool {
+        guard validIP(host) else{return false}
+        let link=NWConnection(host:NWEndpoint.Host(host),port:6091,using:.tcp)
+        let timeout=DispatchWorkItem{link.cancel()}
+        DispatchQueue.global().asyncAfter(deadline:.now()+3,execute:timeout)
+        defer {timeout.cancel();link.cancel()}
+        link.start(queue:DispatchQueue(label:"beam.projector.keys"))
+        func sendEvent(_ id:UInt32,up:Bool=false)async throws {
+            let frame=MiLinkWire.packet(key:key,sequence:id,up:up,repeats:id-1)
+            try await withCheckedThrowingContinuation{(c:CheckedContinuation<Void,Error>) in
+                link.send(content:frame,completion:.contentProcessed{error in
+                    if let error {c.resume(throwing:error)} else {c.resume(returning:())}
+                })
+            }
+        }
+        do {
+            let count:UInt32=hold ? 9:1
+            for n in 1...count {
+                try await sendEvent(n)
+                if hold {try await Task.sleep(nanoseconds:100_000_000)}
+            }
+            try await sendEvent(count+1,up:true)
+            var reply=Data()
+            while reply.count<4096 {
+                let part:Data?=await withCheckedContinuation{c in
+                    link.receive(minimumIncompleteLength:1,maximumLength:4096){data,_,_,_ in c.resume(returning:data)}
+                }
+                guard let part,!part.isEmpty else{break}
+                reply.append(part)
+                if MiLinkWire.acknowledged(reply,sequence:1){return true}
+            }
+        } catch {return false}
+        return false
     }
 }

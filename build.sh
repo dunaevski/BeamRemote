@@ -12,3 +12,20 @@ test -s "$out/Payload/Beam.app/Assets.car"
 unzip -tq "$out/Beam.ipa"
 python3 Tests/verify_ipa.py "$out/Beam.ipa"
 cp "$out/Beam.ipa" Beam.ipa
+echo "IPA в папке проекта — $PWD/Beam.ipa"
+if [[ "$(uname -s)" == Darwin && "${CI:-}" != true ]]; then
+  downloads="$HOME/Downloads"
+  destination="$downloads/Beam.ipa"
+  number=1
+  while [[ -e "$destination" || -L "$destination" ]]; do
+    destination="$downloads/Beam ($number).ipa"
+    number=$((number+1))
+  done
+  if mkdir -p "$downloads" && cp -n "$out/Beam.ipa" "$destination"; then
+    echo "Копия в Загрузках — $destination"
+    open -R "$destination" || true
+  else
+    echo "Не удалось записать в Загрузки. Проверьте доступ Терминала к папке." >&2
+    open -R "$PWD/Beam.ipa" || true
+  fi
+fi

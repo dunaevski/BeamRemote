@@ -10,5 +10,3 @@ if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
 fi
 echo 'Собираю Beam.ipa для iPhone…'
 bash build.sh 2>&1 | tee Beam-build.log
-echo "Готово: $PWD/Beam.ipa"
-open -R "$PWD/Beam.ipa"

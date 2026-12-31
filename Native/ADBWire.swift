@@ -60,9 +60,10 @@ struct StickCatalog {
 // Only fixed projector actions are sent. The source number is a Xiaomi
 // ExternalSourceActivity input ID, not an Android key code.
 enum ProjectorCommand {
-    case recent, quickMenu, hdmi3, appSwitch, playback
+    case recent, quickMenu, hdmi3, appSwitch, playback, assistant
     func script(preferProjectivy:Bool)->String {
         switch self {
+        case .assistant:return "am start -W -a android.intent.action.VOICE_ASSIST 2>&1 | grep -q '^Status: ok' && echo BEAM_DONE || (input keyevent 231 && echo BEAM_DONE)"
         case .playback:return "input keyevent 85 && echo BEAM_DONE"
         case .appSwitch:return "input keyevent 187 && echo BEAM_DONE"
         case .recent,.quickMenu:
@@ -99,6 +100,14 @@ enum ProjectorCommand {
 // Remote v2 uses the current IME and field counters, not a local sequence number.
 struct StickIME {
     private(set) var showCount=0
+    private(set) var voiceStart:Int?
+    private(set) var voiceEnd:Int?
+    private var lastField:Int?
+    static func voicePacket(_ id:Int,audio:Data?=nil,end:Bool=false)->Data {
+        let contents=number(1,id)+(audio.map{bytes(2,Array($0))} ?? [])
+        let body=bytes(end ? 32:(audio==nil ? 30:31),contents)
+        return Data(varint(body.count)+body)
+    }
     private var ime:Int?,field:Int?
     private var fallback=(0,0)
     private static func varint(_ n:Int)->[UInt8] {
@@ -139,18 +148,23 @@ struct StickIME {
             return (numbers,parts)
         }
         let parts=fields(data).1
+        voiceStart=parts[30].flatMap{fields($0).0[1]}
+        voiceEnd=parts[32].flatMap{fields($0).0[1]}
         if let message=parts[20] {
             let info=fields(message).1
             ime=info[1].flatMap{fields($0).0[1]}
             field=info[2].flatMap{fields($0).0[1]}
+            if let field,field>0,field != lastField {showCount+=1}
+            lastField=field
         }
         if let message=parts[21] {
             let status=fields(message).0
             fallback=(status[1] ?? 0,status[2] ?? 0)
         }
-        if let message=parts[22],let status=fields(message).1[2] {
-            field=fields(status).0[1] ?? 0
-            showCount += 1
+        if let message=parts[22] {
+            if let status=fields(message).1[2] {field=fields(status).0[1] ?? 0}
+            if field==nil || field==0 || lastField != field {showCount+=1}
+            lastField=field
         }
     }
 }
@@ -184,5 +198,43 @@ enum SpokenAction:Equatable {
             }
             return .dictate(raw)
         }
+    }
+}
+
+struct ProjectorInput {
+    let bytes:Data
+    let direct:String?
+    init?(_ text:String){
+        guard (1...512).contains(text.utf8.count),!text.utf8.contains(0) else{return nil}
+        // User input always goes over stdin, never through shell source.
+        let ascii=text.utf8.allSatisfy{(32...126).contains($0) && $0 != 37}
+        bytes=Data((ascii ? text.replacingOccurrences(of:" ",with:"%s"):text).utf8)
+        direct=ascii ? """
+        text=$(dd bs=1 count=\(bytes.count) 2>/dev/null)
+        [ -n "$text" ] && input text "$text" && echo BEAM_DONE
+        """:nil
+    }
+    // Only the visibility flag crosses the network.
+    static let visibility="""
+    if dumpsys input_method | grep -Eq '(^|[[:space:]])(mInputShown|mIsInputViewShown|mIsInputShown)=true([[:space:]]|$)'; then echo BEAM_SHOWN; else echo BEAM_HIDDEN; fi
+    """
+    func pasteScript(size:Int)->String{
+        let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
+        return """
+        umask 077
+        trap 'rm -f \(file)' EXIT
+        dd bs=1 count=\(size) of=\(file) 2>/dev/null || exit 1
+        chmod 400 \(file) || exit 1
+        BEAM_INPUT=$(dd bs=1 count=\(bytes.count) 2>/dev/null; printf .)
+        BEAM_INPUT=\u{24}{BEAM_INPUT%.}
+        export BEAM_INPUT
+        result=$(CLASSPATH=\(file) app_process /system/bin BeamCatalog clipboard 2>&1)
+        unset BEAM_INPUT
+        case "$result" in
+          *BEAM_CLIP_READY*) echo BEAM_CLIP_READY; input keyevent 279 && echo BEAM_DONE ;;
+          *BEAM_CLIP_DENIED*) echo BEAM_CLIP_DENIED ;;
+          *) echo BEAM_CLIP_UNAVAILABLE ;;
+        esac
+        """
     }
 }

@@ -10,5 +10,5 @@ if [ -n "${ECJ:-}" ]; then
 else
   javac -source 8 -target 8 -encoding UTF-8 -classpath "$jar" -d "$out" BeamCatalog.java
 fi
-"$tools/d8" --min-api 26 --lib "$jar" --output "$out" "$out/BeamCatalog.class"
+"$tools/d8" --min-api 21 --lib "$jar" --output "$out" "$out/BeamCatalog.class"
 cp "$out/classes.dex" BeamCatalog.dex

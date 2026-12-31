@@ -12,6 +12,13 @@ public final class Keys extends AccessibilityService {
     public void onAccessibilityEvent(AccessibilityEvent e) {
         if (Bridge.enabled && e.getPackageName()!=null) current = e.getPackageName().toString();
     }
+    boolean keyboardVisible() throws Exception {
+        if(Build.VERSION.SDK_INT<33)return false;
+        java.util.concurrent.FutureTask<Boolean> task=new java.util.concurrent.FutureTask<>(()->
+            Bridge.enabled && getInputMethod()!=null && getInputMethod().getCurrentInputConnection()!=null);
+        new android.os.Handler(getMainLooper()).post(task);
+        return task.get(1,java.util.concurrent.TimeUnit.SECONDS);
+    }
     boolean typeText(String value) throws Exception {
         if(Build.VERSION.SDK_INT<33 || value.isEmpty() || value.length()>512)return false;
         java.util.concurrent.FutureTask<Boolean> task=new java.util.concurrent.FutureTask<>(()->{

@@ -31,22 +31,18 @@ public final class BeamCatalog {
         Class<?> thread=Class.forName("android.app.ActivityThread");
         Object runtime=thread.getMethod("systemMain").invoke(null);
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
-        if(args.length==2 && args[0].equals("type")){
-            int size=Integer.parseInt(args[1]);
-            if(size<1 || size>512)return;
-            byte[] data=new byte[size];
-            new java.io.DataInputStream(System.in).readFully(data);
-            String text=new String(data,"UTF-8");
-            Process input;
-            if(text.matches("[a-zA-Z0-9 ._@+-]+")){
-                input=new ProcessBuilder("/system/bin/input","text",text.replace(" ","%s")).start();
-            }else{
+        if(args.length==1 && args[0].equals("clipboard")){
+            String text=System.getenv("BEAM_INPUT");
+            if(text==null || text.isEmpty() || text.getBytes("UTF-8").length>512)return;
+            try {
                 Context shell=context.createPackageContext("com.android.shell",0);
-                android.content.ClipboardManager clipboard=shell.getSystemService(android.content.ClipboardManager.class);
+                android.content.ClipboardManager clipboard=(android.content.ClipboardManager)
+                    shell.getSystemService(Context.CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Beam",text));
-                input=new ProcessBuilder("/system/bin/input","keyevent","279").start();
+                System.out.println("BEAM_CLIP_READY");
+            } catch(Exception failure) {
+                System.out.println("BEAM_CLIP_DENIED");
             }
-            if(input.waitFor()==0)System.out.println("BEAM_DONE");
             System.out.flush();
             return;
         }

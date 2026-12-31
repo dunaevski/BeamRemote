@@ -165,6 +165,8 @@ public final class Bridge extends Service {
         }else if(cmd.equals("play")){
             for(int i=0;i<2;i++)a.dispatchMediaKeyEvent(new KeyEvent(i,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         }else if(!cmd.equals("status")&&(keys==null||!keys.press(cmd)))r.put("error","Кнопка недоступна. Проверьте службу Beam TV и версию Android.");
+        if(cmd.equals("status") && keys!=null && android.os.Build.VERSION.SDK_INT>=33)
+            r.put("keyboard",keys.keyboardVisible());
         return r.put("volume",a.getStreamVolume(3)).put("maximum",a.getStreamMaxVolume(3)).put("current",Keys.current);
     }
 }

@@ -42,7 +42,16 @@ struct BeamAction:AppIntent {
                       let device=r.active,device.id.uuidString==target else{return .result()}
                 if home.d.id != device.id {home.select(device.id)}
             }
-            home.openPanel(action=="voice" ? .voice:.keyboard)
+            let destination=home.d.id
+            if !home.ready {home.connect()}
+            if action=="voice" {
+                for _ in 0..<24 {
+                    if home.ready || home.d.kind == .projector {break}
+                    try await Task.sleep(nanoseconds:250_000_000)
+                }
+                guard home.d.id==destination else{return .result()}
+                home.assistant()
+            } else {home.openPanel(.keyboard)}
         } else if target=="none",["volumeup","volumedown","play"].contains(action) {
             let device=home.d
             if !home.ready {home.connect()}

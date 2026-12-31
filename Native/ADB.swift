@@ -167,22 +167,31 @@ final class StickADB {
             throw BeamError.message("Проектор отклонил команду ADB")
         }
     }
+    func keyboardVisible()async throws->Bool {
+        guard projectorMode else{throw Self.invalid}
+        let result=try await execute(ProjectorInput.visibility)
+        return result.trimmingCharacters(in:.whitespacesAndNewlines)=="BEAM_SHOWN"
+    }
     func typeText(_ text:String)async throws {
-        let data=Data(text.utf8)
-        guard projectorMode,(1...512).contains(data.count),
-              let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+        guard projectorMode,let value=ProjectorInput(text) else{throw Self.invalid}
+        if let direct=value.direct {
+            let reply=try await execute(direct,input:value.bytes)
+            guard ProjectorCommand.accepted(reply) else{
+                throw BeamError.message("Android не выполнил input text. Проверьте активное поле ввода.")
+            }
+            return
+        }
+        guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
               let utility=try? Data(contentsOf:url),utility.count<65536 else{throw Self.invalid}
-        // Keep typed bytes off the command line and out of the DEX file.
-        let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
-        let script="""
-        umask 077
-        trap 'rm -f \(file)' EXIT
-        dd bs=1 count=\(utility.count) of=\(file) 2>/dev/null && chmod 400 \(file) &&
-        CLASSPATH=\(file) app_process /system/bin BeamCatalog type \(data.count)
-        """
-        let reply=try await execute(script,input:utility+data)
+        let reply=try await execute(value.pasteScript(size:utility.count),input:utility+value.bytes)
         guard ProjectorCommand.accepted(reply) else{
-            throw BeamError.message("Проектор отклонил ввод. Откройте поле поиска и проверьте ADB.")
+            if reply.contains("BEAM_CLIP_DENIED") {
+                throw BeamError.message("Прошивка запретила запись в буфер обмена. Попробуйте латиницу или цифры.")
+            }
+            if reply.contains("BEAM_CLIP_READY") {
+                throw BeamError.message("Текст скопирован на проектор. Выберите «Вставить» в поле ввода.")
+            }
+            throw BeamError.message("Не удалось запустить вставку через BeamCatalog. Латиница и цифры отправляются отдельно через Android.")
         }
     }
     func catalog(icons:Bool)async throws->StickCatalog {

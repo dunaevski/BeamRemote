@@ -127,18 +127,28 @@ struct InputSheet:View {
             }
         }
     }
+    @State private var submission:Task<Void,Never>?
+    private func close(){
+        focused=false;submission?.cancel();speech.stop();home.closeInput()
+    }
     private func send(){
         guard !draft.isEmpty,!sending,!speech.active else{return}
         sending=true;error="";speech.error=""
-        Task {
+        let device=home.d.id,text=draft
+        submission=Task {
             defer {sending=false}
-            do {try await home.typeText(draft);dismiss()}
+            guard !Task.isCancelled,device==home.d.id else{return}
+            do {
+                try await home.typeText(text)
+                guard !Task.isCancelled,device==home.d.id else{return}
+                close()
+            }
             catch {self.error=error.localizedDescription}
         }
     }
     private var hint:String {
         switch home.d.kind {
-        case .projector:return "Откройте поле ввода. Кириллица и спецсимволы заменят содержимое буфера обмена проектора. Не вводите пароли."
+        case .projector:return "Откройте поле ввода. Кириллица и знак процента заменят содержимое буфера обмена проектора. Не вводите пароли."
         case .ya:return "Нужны Beam TV 3.0 и Android 13 или новее. Выберите текстовое поле на ТВ."
         default:return "Сначала выберите поле ввода в приложении на телевизоре."
         }
@@ -180,12 +190,28 @@ struct InputSheet:View {
                 }.padding(20)
             }
             .navigationTitle(home.console?.name ?? home.d.name).navigationBarTitleDisplayMode(.inline)
-            .toolbar{ToolbarItem(placement:.cancellationAction){Button("Закрыть"){speech.stop();dismiss()}}}
+            .toolbar{
+                ToolbarItem(placement:.cancellationAction){Button("Закрыть"){close()}}
+                ToolbarItem(placement:.primaryAction){
+                    Menu {
+                        ForEach(home.dockDevices){device in
+                            Button {
+                                close()
+                                if device.id != (home.consoleID ?? home.d.id) {home.activate(device)}
+                            } label:{Label(device.name,systemImage:device.kind.symbol)}
+                        }
+                    } label:{Image(systemName:"rectangle.2.swap")}
+                    .accessibilityLabel("Сменить устройство")
+                }
+            }
         }
-        .onAppear{if panel == .voice {listen()} else {typing=true;focused=true}}
+        .task{
+            if panel == .voice {listen()}
+            else {typing=true;await Task.yield();if !Task.isCancelled {focused=true}}
+        }
         .onChange(of:phase){_,value in if value == .background {speech.stop();dismiss()}}
         .onChange(of:home.d.id){_,_ in speech.stop();dismiss()}
-        .onDisappear{speech.stop()}
+        .onDisappear{focused=false;submission?.cancel();speech.stop()}
     }
 }
 
@@ -229,5 +255,118 @@ struct SystemAppArt:View {
                 }
             }.clipShape(RoundedRectangle(cornerRadius:side*0.22,style:.continuous))
         }
+    }
+}
+
+// Android TV Remote v2 accepts mono 8 kHz, signed 16-bit PCM.
+private final class VoiceConverter {
+    private let converter:AVAudioConverter
+    private let output:AVAudioFormat
+    init?(_ source:AVAudioFormat){
+        guard source.sampleRate>0,source.channelCount>0,
+              let format=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:8000,channels:1,interleaved:false),
+              let converter=AVAudioConverter(from:source,to:format) else{return nil}
+        output=format;self.converter=converter
+    }
+    func convert(_ buffer:AVAudioPCMBuffer)->Data? {
+        let capacity=AVAudioFrameCount(ceil(Double(buffer.frameLength)*8000/buffer.format.sampleRate))+128
+        guard let result=AVAudioPCMBuffer(pcmFormat:output,frameCapacity:capacity) else{return nil}
+        var sent=false
+        var error:NSError?
+        let status=converter.convert(to:result,error:&error){_,out in
+            if sent {out.pointee = .noDataNow;return nil}
+            sent=true;out.pointee = .haveData;return buffer
+        }
+        guard status != .error,let data=result.int16ChannelData?[0] else{return nil}
+        return Data(bytes:data,count:Int(result.frameLength)*2)
+    }
+}
+
+@MainActor private final class StickVoice:ObservableObject {
+    @Published var listening=false
+    @Published var error=""
+    private var engine:AVAudioEngine?
+    private var token:UUID?
+    private var ownsAudio=false
+    private var samples=Data()
+    func start(_ host:String)async{
+        let id=UUID()
+        token=id
+        let permitted=await withCheckedContinuation{continuation in
+            AVAudioApplication.requestRecordPermission{continuation.resume(returning:$0)}
+        }
+        guard token==id,!Task.isCancelled else{return}
+        guard permitted else{error="Разрешите микрофон в настройках iPhone.";return}
+        guard Stick.shared.requestVoice(id,host:host) else{error="Проверьте подключение стика.";return}
+        for _ in 0..<35 {
+            guard token==id,!Task.isCancelled else{return}
+            if Stick.shared.voiceReady(id){break}
+            try? await Task.sleep(nanoseconds:100_000_000)
+        }
+        guard token==id,!Task.isCancelled else{return}
+        guard Stick.shared.voiceReady(id) else{
+            error="Стик не открыл голосовой канал. Проверьте доступность Google Ассистента или используйте диктовку в клавиатуре."
+            stop();return
+        }
+        do {
+            let session=AVAudioSession.sharedInstance()
+            try session.setCategory(.record,mode:.measurement,options:[])
+            try session.setActive(true);ownsAudio=true
+            let engine=AVAudioEngine(),node=engine.inputNode
+            let format=node.outputFormat(forBus:0)
+            guard let converter=VoiceConverter(format) else{throw BeamError.message("Микрофон недоступен.")}
+            node.installTap(onBus:0,bufferSize:2048,format:format){[weak self] buffer,_ in
+                guard let audio=converter.convert(buffer) else{return}
+                Task { @MainActor in
+                    guard let self,self.token==id,self.listening else{return}
+                    self.samples.append(audio)
+                    while self.samples.count>=8192 {
+                        Stick.shared.sendAudio(Data(self.samples.prefix(8192)),token:id)
+                        self.samples.removeFirst(8192)
+                    }
+                }
+            }
+            self.engine=engine
+            engine.prepare();try engine.start();listening=true
+            for _ in 0..<150 {
+                guard token==id,!Task.isCancelled,Stick.shared.voiceReady(id) else{break}
+                try? await Task.sleep(nanoseconds:100_000_000)
+            }
+        } catch {self.error=error.localizedDescription}
+        if token==id {stop()}
+    }
+    func stop(){
+        guard let id=token else{return}
+        token=nil;listening=false
+        engine?.stop();engine?.inputNode.removeTap(onBus:0);engine=nil
+        if !samples.isEmpty && samples.count<8192 {
+            samples.append(Data(count:8192-samples.count))
+            Stick.shared.sendAudio(samples,token:id)
+        }
+        samples.removeAll();Stick.shared.finishVoice(id)
+        if ownsAudio {try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation);ownsAudio=false}
+    }
+}
+struct StickVoiceSheet:View {
+    @ObservedObject var home:Home
+    @StateObject private var voice=StickVoice()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    var body:some View {
+        VStack(spacing:18){
+            Image(systemName:voice.listening ? "waveform":"mic.fill")
+                .font(.largeTitle).foregroundStyle(voice.listening ? Color.red:Color.accentColor)
+            Text(voice.listening ? "Говорите":"Голосовой поиск").font(.title2.bold())
+            Text(voice.error.isEmpty ? (voice.listening ? "Звук с iPhone передаётся на стик.":"Открываю поиск на стике…"):voice.error)
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            Button(voice.listening ? "Завершить":"Закрыть"){voice.stop();dismiss()}
+                .buttonStyle(.borderedProminent).controlSize(.large)
+        }.padding()
+        .task {
+            await voice.start(home.d.host)
+            if !Task.isCancelled && voice.error.isEmpty {dismiss()}
+        }
+        .onChange(of:phase){_,phase in if phase == .background {voice.stop();dismiss()}}
+        .onDisappear{voice.stop()}
     }
 }

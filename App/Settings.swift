@@ -242,7 +242,7 @@ struct DeviceEditor:View {
                     if value.kind != .apple && value.kind != .console {
                         TextField("Локальный IPv4",text:$value.host).keyboardType(.numbersAndPunctuation)
                             .onChange(of:value.host){_,ip in if home.nearby[value.service] != ip {value.service=""}}
-                        ForEach(home.nearby.keys.sorted().filter(matches),id:\.self){key in
+                        ForEach(nearbyChoices,id:\.self){key in
                             Button((key.split(separator:"|").last.map(String.init) ?? key)+" · "+(home.nearby[key] ?? "")){
                                 value.host=home.nearby[key] ?? "";value.service=key
                             }
@@ -320,6 +320,13 @@ struct DeviceEditor:View {
                 ToolbarItem(placement:.cancellationAction){Button("Отмена"){dismiss()}}
                 ToolbarItem(placement:.confirmationAction){Button("Сохранить"){save()}}
             }
+        }
+    }
+    private var nearbyChoices:[String] {
+        var seen=Set([value.host.trimmingCharacters(in:.whitespacesAndNewlines)])
+        return home.nearby.keys.sorted().filter{key in
+            guard matches(key),let ip=home.nearby[key],validIP(ip) else{return false}
+            return seen.insert(ip).inserted
         }
     }
     func matches(_ key:String)->Bool {

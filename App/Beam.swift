@@ -135,12 +135,12 @@ struct Console:View {
         .background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())
         .safeAreaInset(edge:.bottom){dock}
         .sensoryFeedback(.selection,trigger:feedback)
-        .onAppear{UIApplication.shared.isIdleTimerDisabled = phase == .active;home.connect()}
+        .onAppear{UIApplication.shared.isIdleTimerDisabled = phase == .active;if !home.ready && home.inputPanel==nil {home.connect()}}
         .onDisappear{UIApplication.shared.isIdleTimerDisabled=false}
         .onChange(of:phase){_,value in
             UIApplication.shared.isIdleTimerDisabled = value == .active
             if value != .active {home.endHold()}
-            if value == .active && !settings && !general && setup==nil && !home.ready {home.connect()}
+            if value == .active && !settings && !general && setup==nil && !home.ready && home.inputPanel==nil {home.connect()}
             if value == .background {home.disconnect()}
         }
         .onOpenURL { url in
@@ -154,7 +154,11 @@ struct Console:View {
             }
         }
         .sheet(item:$home.inputPanel){panel in
-            InputSheet(home:home,panel:panel).presentationDetents([.medium,.large])
+            if panel == .stickVoice {
+                StickVoiceSheet(home:home).presentationDetents([.medium])
+            } else {
+                InputSheet(home:home,panel:panel).presentationDetents([.medium,.large])
+            }
         }
         .sheet(item:$setup){p in ProjectorSetup(home:home,device:p)}
         .sheet(isPresented:$general){SettingsScreen(home:home)}
@@ -176,7 +180,12 @@ struct Console:View {
         HStack(spacing:10){
             tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
             tool("playpause.fill","Пауза или продолжение"){press("play")}
-            tool("mic.fill","Голосовая команда"){home.openPanel(.voice)}
+            tool("mic.fill",home.d.kind == .apple ? "Siri":"Голосовой поиск"){home.assistant()}
+                .contextMenu{
+                    Button{home.openPanel(.voice)}label:{Label("Голосовые команды Beam",systemImage:"waveform")}
+                    if home.d.kind == .apple {Text("С кнопки запускается Siri. Звук с iPhone не передаётся.")}
+                    if home.d.kind == .projector {Text("Для поиска нужен микрофон проектора или его пульта.")}
+                }
         }
     }
     private func tool(_ icon:String,_ label:String,_ action:@escaping ()->Void)->some View {

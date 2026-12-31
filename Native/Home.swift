@@ -39,6 +39,48 @@ import ItsytvCore
     @Published var inputPanel:InputPanel?
     @Published var keyboardRequest=UUID()
     private var keyboardFocused=false
+    private var keyboardProbe:Task<Void,Never>?
+    private var probeClient:StickADB?
+    private var textClient:StickADB?
+    private var lastKeyboardRequest=Date.distantPast
+    private func requestKeyboard(){
+        guard consoleID==nil,inputPanel==nil,Date().timeIntervalSince(lastKeyboardRequest)>1 else{return}
+        lastKeyboardRequest=Date()
+        keyboardRequest=UUID()
+    }
+    func closeInput(){
+        if inputPanel != nil {lastKeyboardRequest=Date();inputPanel=nil}
+        textClient?.cancel();textClient=nil
+        keyboardProbe?.cancel();keyboardProbe=nil
+        probeClient?.cancel();probeClient=nil
+    }
+    private func checkKeyboard(){
+        let token=epoch,device=d
+        guard consoleID==nil,inputPanel==nil,device.projectorADB || device.kind == .ya else{return}
+        keyboardProbe?.cancel();probeClient?.cancel()
+        keyboardProbe=Task {
+            for delay in [350,800,1500] {
+                try? await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
+                guard !Task.isCancelled,epoch==token,consoleID==nil,inputPanel==nil else{return}
+                do {
+                    let visible:Bool
+                    if device.projectorADB {
+                        let client=try StickADB(device)
+                        probeClient=client
+                        defer {if probeClient===client {probeClient=nil}}
+                        visible=try await client.keyboardVisible()
+                    } else {
+                        guard let code=try Vault.read(device.id.uuidString) else{return}
+                        let response=try await BridgeClient.send(device.host,code,"status")
+                        guard let state=response.keyboard else{return}
+                        visible=state
+                    }
+                    guard epoch==token,!Task.isCancelled else{return}
+                    if visible {requestKeyboard();return}
+                } catch {return}
+            }
+        }
+    }
     @Published var sourceNotice=""
     private var wakeAfterSwitch:UUID?
     private var projectorClient:StickADB?
@@ -92,11 +134,12 @@ import ItsytvCore
     }
     func returnToProjector(_ p:Device){
         guard p.kind == .projector else{return}
+        closeInput()
         guard validIP(p.host) else{select(p.id);return}
-        let token=epoch
-        switching=UUID()
+        let token=epoch,request=UUID()
+        switching=request
         Xiaomi.shared.request(p.host,"home",false){info,_ in
-            guard token==self.epoch else{return}
+            guard token==self.epoch,self.switching==request else{return}
             if info=="Проектор · запрос отправлен"{self.select(p.id)}
             else{self.warning=info}
         }
@@ -154,13 +197,13 @@ import ItsytvCore
         WidgetCenter.shared.reloadAllTimelines()
     }
     func select(_ id:UUID){
-        consoleID=nil;endHold();house.select(id);connect()
+        closeInput();consoleID=nil;endHold();house.select(id);connect()
     }
     func edit(_ op:(inout Device)->Void) {
         let id=d.id;house.edit(id,op)
     }
     func disconnect(){
-        endHold()
+        closeInput();endHold();repeatPending=false
         sourceNotice="";wakeAfterSwitch=nil;switching=UUID()
         projectorClient?.cancel();projectorClient=nil
         epoch += 1; timer?.cancel();timer=nil;commandQueue?.cancel();commandQueue=nil
@@ -187,7 +230,7 @@ import ItsytvCore
         case .stick:
             Stick.shared.onKeyboard={ [weak self] in
                 guard let self,token==self.epoch else{return}
-                self.keyboardRequest=UUID()
+                self.requestKeyboard()
             }
             Stick.shared.onState = { [weak self] host,pkg,n,maxLevel in
                 guard let self,token==self.epoch,host==self.d.host else{return}
@@ -219,7 +262,7 @@ import ItsytvCore
             while !Task.isCancelled {
                 guard let self,self.epoch==token else{return}
                 if self.d.kind == .apple {
-                    if self.tv.keyboardFocused && !self.keyboardFocused {self.keyboardRequest=UUID()}
+                    if self.tv.keyboardFocused && !self.keyboardFocused {self.requestKeyboard()}
                     self.keyboardFocused=self.tv.keyboardFocused
                     self.appleDevices=self.tv.discoveredDevices
                     self.applePairing=self.tv.connectionStatus == .pairing
@@ -288,6 +331,7 @@ import ItsytvCore
             self.ready=list != nil || info=="Проектор · запрос отправлен"
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
+            if cmd=="enter" || launch {self.checkKeyboard()}
             self.snapshot(self.ready)
         }
     }
@@ -314,6 +358,7 @@ import ItsytvCore
               let item=r.devices.first(where:{$0.id==id && $0.input>0}),
               let p=r.devices.first(where:{$0.id==item.receiver && $0.kind == .projector}) else{return}
         // Select the remote immediately. Projector HTTP and Companion are independent.
+        closeInput()
         let remoteID=item.kind == .console ? p.id:item.id
         if d.id != remoteID || !ready {select(remoteID)}
         consoleID=item.kind == .console ? item.id:nil
@@ -371,6 +416,7 @@ import ItsytvCore
                 if let list=response.apps {apps=list.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}}
                 if device.kind == .stick,let activePackage,let item=apps.first(where:{$0.id==activePackage}) {current=item.name}
                 if device.kind == .ya {
+                    if cmd=="enter" {checkKeyboard()}
                     status="Подключено";ready=true
                     if let n=response.volume,let max=response.maximum{volume="\(n)/\(max)"}
                     current=apps.first{$0.id==response.current}?.name ?? ""
@@ -459,6 +505,11 @@ import ItsytvCore
         if d.kind == .stick{_ = Stick.shared.send(held.key,d.host,.END_LONG)}
     }
     func press(_ cmd:String){
+        if cmd=="enter" {lastKeyboardRequest = .distantPast}
+        if ["back","home","menu"].contains(cmd) {
+            keyboardProbe?.cancel();probeClient?.cancel()
+            lastKeyboardRequest=Date()
+        }
         if cmd.hasPrefix("https://") || cmd.hasPrefix("market://") {
             guard d.kind == .stick else{return}
         }
@@ -563,10 +614,32 @@ import ItsytvCore
 }
 
 enum InputPanel:String,Identifiable {
-    case voice,keyboard
+    case voice,keyboard,stickVoice
     var id:String {rawValue}
 }
 extension Home {
+    func assistant(){
+        if console != nil || d.kind == .ya {openPanel(.voice);return}
+        let device=d,token=epoch
+        switch device.kind {
+        case .stick:
+            guard ready else{warning="Подключите пульт стика.";return}
+            openPanel(.stickVoice)
+        case .apple:
+            guard ready else{warning="Подключите Apple TV.";return}
+            tv.pressButton(.siri)
+        case .projector:
+            Task {
+                if device.projectorADB {
+                    do {try await StickADB(device).projector(.assistant);return}
+                    catch {guard epoch==token else{return}}
+                }
+                let sent=await ProjectorKey.send(231,host:device.host,hold:false)
+                if !sent && token==epoch {warning="Голосовой поиск недоступен. Удерживайте микрофон для команд Beam."}
+            }
+        default:break
+        }
+    }
     func openPanel(_ panel:InputPanel){
         guard console==nil || panel == .voice else{return}
         inputPanel=panel
@@ -583,7 +656,10 @@ extension Home {
             guard Stick.shared.typeText(text,device.host) else{throw BeamError.message("Подключите пульт стика.")}
         case .projector:
             guard device.projectorADB else{throw BeamError.message("Включите ADB в параметрах проектора.")}
-            try await StickADB(device).typeText(text)
+            let client=try StickADB(device)
+            textClient?.cancel();textClient=client
+            defer {if textClient===client {textClient=nil}}
+            try await client.typeText(text)
         case .ya:
             guard let code=try Vault.read(device.id.uuidString) else{throw BeamError.message("Подключите Beam TV 3.0.")}
             _=try await BridgeClient.send(device.host,code,"text",text)

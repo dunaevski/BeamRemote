@@ -89,6 +89,24 @@ final class Stick {
     private var generation = 0
     private var notify: (String)->Void = { _ in }
 
+    private var voiceToken:UUID?
+    private var voiceSession:Int?
+    func requestVoice(_ token:UUID,host:String)->Bool {
+        guard connected(host),voiceToken==nil else{return false}
+        voiceToken=token
+        guard send("search",host) else{voiceToken=nil;return false}
+        return true
+    }
+    func voiceReady(_ token:UUID)->Bool {voiceToken==token && voiceSession != nil && ready}
+    func sendAudio(_ data:Data,token:UUID){
+        guard voiceToken==token,let id=voiceSession,ready,(8192...20480).contains(data.count) else{return}
+        remote?.send(StickIME.voicePacket(id,audio:data))
+    }
+    func finishVoice(_ token:UUID){
+        guard voiceToken==token else{return}
+        if let id=voiceSession {remote?.send(StickIME.voicePacket(id,end:true))}
+        voiceSession=nil;voiceToken=nil
+    }
     var onKeyboard:(()->Void)?
     private var ime=StickIME()
     func typeText(_ value:String,_ ip:String)->Bool {
@@ -97,6 +115,7 @@ final class Stick {
     }
     var onState: ((String,String?,Int?,Int?) -> Void)?
     func stop() {
+        if let voiceToken {finishVoice(voiceToken)}
         generation += 1
         remote?.disconnect(); pairing?.disconnect(); ready=false; waiting=false
         notify = { _ in }; onState=nil;onKeyboard=nil
@@ -133,7 +152,12 @@ final class Stick {
                 guard let self,self.generation==attempt else{return}
                 let show=value.showCount != self.ime.showCount
                 self.ime=value
-                if show {self.onKeyboard?()}
+                if let id=value.voiceStart,self.voiceToken != nil,self.voiceSession==nil {
+                    self.voiceSession=id
+                    self.remote?.send(StickIME.voicePacket(id))
+                }
+                if let id=value.voiceEnd,self.voiceSession==id {self.voiceSession=nil;self.voiceToken=nil}
+                if show && self.voiceToken==nil {self.onKeyboard?()}
             }
         }
         connection.receiveData = { [weak self] data,_ in
@@ -190,7 +214,7 @@ final class Stick {
     }
     func send(_ action:String,_ ip:String,_ direction:Direction = .SHORT) -> Bool {
         guard ready,ip == host,let connection = remote else { return false }
-        let keys:[String:UInt] = ["volumeup":24,"volumedown":25,"apps":284,"up":19,"down":20,"left":21,"right":22,"enter":23,"home":3,"back":4,"power":26,"menu":82,"play":85]
+        let keys:[String:UInt] = ["search":84,"volumeup":24,"volumedown":25,"apps":284,"up":19,"down":20,"left":21,"right":22,"enter":23,"home":3,"back":4,"power":26,"menu":82,"play":85]
         if let n = keys[action], let key = Key(rawValue:n) { connection.send(KeyPress(key,direction)) }
         else if (action.hasPrefix("https://") || action.hasPrefix("market://details?id=")) && action.utf8.count < 120 { connection.send(DeepLink(action)) }
         else { return false }

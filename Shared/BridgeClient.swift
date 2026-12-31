@@ -9,6 +9,7 @@ struct BridgeReply:Decodable {
     var volume:Int?
     var maximum:Int?
     var current:String?
+    var keyboard:Bool?
 }
 enum BridgeClient {
     private static let icons:URLSession = {

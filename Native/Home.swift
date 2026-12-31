@@ -497,18 +497,21 @@ import ItsytvCore
     private var repeatPending=false
     private var repeating:Task<Void,Never>?
     func projectorHold(_ key:String,prepared:StickADB?=nil){
-        guard d.kind == .projector,!projectorGesture else{prepared?.cancel();return}
+        BeamLog.add(key=="home" ? "hold: HOME":"hold: MENU")
+        guard d.kind == .projector,!projectorGesture else{BeamLog.add("hold: busy");prepared?.cancel();return}
         let token=epoch,device=d
         sourceNotice=""
         projectorGesture=true
         Task {
             defer {projectorGesture=false}
             if device.projectorADB {
+                BeamLog.add(prepared==nil ? "hold: ADB cold":"hold: ADB prepared")
                 let ok=await adbProjector(device,key=="home" ? .recent:.quickMenu,prepared:prepared)
                 guard epoch==token else{return}
                 if ok {return}
             }
             // Match the physical remote. Xiaomi handles held HOME separately from APP_SWITCH.
+            BeamLog.add("hold: MiLink fallback")
             let ok=await ProjectorKey.send(key=="home" ? 3:82,host:device.host,hold:true)
             guard epoch==token,!ok else{return}
             sourceNotice=device.projectorADB ? projectorError:"MiLink не ответил. Откройте настройки проектора и подключите ADB."

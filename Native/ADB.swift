@@ -249,7 +249,7 @@ final class StickADB {
     func projector(_ command:ProjectorCommand)async throws {
         guard projectorMode else{throw Self.invalid}
         let action:ProjectorCommand = command == .recent && useAppSwitch ? .appSwitch:command
-        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .hdmi3 ? 9:([.home,.playback,.mediaSession].contains(command) ? 7:nil))
+        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .hdmi3 ? 9:7)
         guard ProjectorCommand.accepted(reply) else{
             throw BeamError.message("Проектор отклонил команду ADB")
         }

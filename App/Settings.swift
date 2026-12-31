@@ -656,6 +656,22 @@ private struct BeamDiagnostics:View {
                     Text("Выберите пустое поле на проекторе. Пример может заменить текст и буфер обмена. Если Beam123 не появился, включите другой способ ввода латиницы и повторите тест.")
                 }.disabled(running || !home.d.projectorADB)
                 Section {
+                    Button("Удержание «Домой»"){
+                        test("hold HOME direct"){device in
+                            try await StickADB(device).projector(.recent)
+                            return "Проверьте, открылся ли список недавних приложений."
+                        }
+                    }
+                    Button("Удержание «Меню»"){
+                        test("hold MENU direct"){device in
+                            try await StickADB(device).projector(.quickMenu)
+                            return "Проверьте, появилось ли меню фокуса и 3D."
+                        }
+                    }
+                } header:{Text("Прямые команды ADB")} footer:{
+                    Text("Для сравнения с удержанием на пульте. Нажмите один раз.")
+                }.disabled(running || !home.d.projectorADB)
+                Section {
                     Picker("Способ",selection:Binding(get:{home.d.playbackRoute ?? .remote},set:{v in home.edit{$0.playbackRoute=v}})){
                         ForEach(PlaybackRoute.allCases,id:\.self){route in Text(route.rawValue).tag(route)}
                     }

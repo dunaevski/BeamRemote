@@ -161,7 +161,8 @@ struct Console:View {
             if panel == .stickVoice {
                 StickVoiceSheet(home:home).presentationDetents([.medium])
             } else {
-                InputSheet(home:home,panel:panel).presentationDetents([.medium,.large])
+                InputSheet(home:home,panel:panel)
+                    .presentationDetents(panel == .keyboard ? [.height(180),.large]:[.medium,.large])
             }
         }
         .sheet(item:$setup){p in ProjectorSetup(home:home,device:p)}
@@ -692,7 +693,7 @@ struct Library:View {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder func beamGlass()->some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0,*) {self.glassEffect(.regular,in:Capsule())}
@@ -701,7 +702,7 @@ private extension View {
         self.background(.ultraThinMaterial,in:Capsule())
         #endif
     }
-    func remoteKey(_ key:String,_ title:String,_ home:Home)->some View {
+    fileprivate func remoteKey(_ key:String,_ title:String,_ home:Home)->some View {
         modifier(KeyGesture(key:key,title:title,home:home))
     }
 }

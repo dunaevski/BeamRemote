@@ -170,53 +170,48 @@ struct InputSheet:View {
             catch {self.error=error.localizedDescription}
         }
     }
-    private var submitLabel:String {
-        if sending {return "Отправка…"}
-        if panel == .search {return home.d.kind == .apple ? "Вставить в поле":"Искать в Google"}
-        return "Отправить"
-    }
     private var fieldText:Binding<String> {
         Binding(get:{
             guard speech.active,!speech.transcript.isEmpty else{return draft}
             return draft + (draft.isEmpty ? "":" ") + speech.transcript
         },set:{if !speech.active {draft=$0}})
     }
-    private var composer:some View {
-        let tooLong=fieldText.wrappedValue.utf8.count>512
-        return VStack(alignment:.leading,spacing:10){
-            HStack(alignment:.bottom,spacing:6){
-                HStack(alignment:.bottom,spacing:0){
-                    TextField(speech.active ? "Слушаю…":"Введите текст",text:fieldText,axis:.vertical)
-                        .focused($focused).lineLimit(1...4).textFieldStyle(.plain)
-                        .autocorrectionDisabled().textInputAutocapitalization(.never)
-                        .padding(.leading,16).padding(.vertical,12)
-                        .allowsHitTesting(!speech.active && !sending)
-                    Button{if speech.active {speech.finish()} else {listen()}}label:{
-                        Image(systemName:speech.active ? "stop.circle.fill":"mic.fill")
-                            .font(.title3).foregroundStyle(speech.active ? Color.red:Color.secondary)
-                            .frame(width:44,height:46).contentShape(Rectangle())
-                    }.accessibilityLabel(speech.active ? "Завершить диктовку":"Диктовать текст")
-                    .disabled(sending)
-                }.background(Color(uiColor:.tertiarySystemFill),in:RoundedRectangle(cornerRadius:23))
-                Button{
-                    if panel == .search && home.d.kind != .apple {submitSearch()}
-                    else {send()}
-                }label:{
-                    Group {
-                        if sending {ProgressView()}
-                        else {Image(systemName:"arrow.up.circle.fill").font(.system(size:36))}
-                    }.frame(width:44,height:46).contentShape(Rectangle())
-                }.accessibilityLabel(submitLabel)
-                .disabled(speech.active || sending || draft.isEmpty || tooLong)
-            }
-            Text(tooLong ? "Сократите текст до 512 байт.":hint)
-                .font(.footnote).foregroundStyle(tooLong ? Color.red:Color.secondary)
+    private func submitField(){
+        guard !sending,!speech.active,!draft.isEmpty,draft.utf8.count<=512 else{
+            focused=true
+            return
         }
+        if panel == .search && home.d.kind != .apple {submitSearch()}
+        else {send()}
+    }
+    private var composer:some View {
+        HStack(spacing:8){
+            HStack(spacing:8){
+                Image(systemName:"magnifyingglass").accessibilityHidden(true)
+                TextField(speech.active ? "Слушаю…":"Поиск",text:fieldText)
+                    .focused($focused).textFieldStyle(.plain)
+                    .submitLabel(panel == .search ? .search:.send)
+                    .onSubmit {submitField()}
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .allowsHitTesting(!speech.active && !sending)
+                if sending {ProgressView().frame(width:44)}
+                else {
+                    Button{if speech.active {speech.finish()} else {listen()}}label:{
+                        Image(systemName:speech.active ? "stop.circle.fill":"mic")
+                            .foregroundStyle(speech.active ? Color.red:Color.primary)
+                            .frame(width:44,height:48).contentShape(Rectangle())
+                    }.accessibilityLabel(speech.active ? "Завершить диктовку":"Диктовать текст")
+                }
+            }.padding(.leading,15).padding(.trailing,2).frame(minHeight:48).beamGlass()
+            Button{close()}label:{
+                Image(systemName:"xmark").frame(width:48,height:48).contentShape(Circle())
+            }.beamGlass().accessibilityLabel("Закрыть")
+        }.font(.title3).buttonStyle(.plain).padding(.horizontal,10).padding(.bottom,8)
     }
     private var hint:String {
         if panel == .search && home.d.kind != .apple {return "Запрос передаётся на ТВ через ADB."}
         switch home.d.kind {
-        case .projector:return "Откройте поле ввода. Кириллица и знак процента заменят содержимое буфера обмена проектора. Не вводите пароли."
+        case .projector:return "Кириллица и % заменят буфер обмена проектора. Не вводите пароли."
         case .ya:return "Нужны Beam TV 3.0 и Android 13 или новее. Выберите текстовое поле на ТВ."
         default:return "Сначала выберите поле ввода в приложении на телевизоре."
         }
@@ -225,10 +220,14 @@ struct InputSheet:View {
         NavigationStack {
             ScrollView {
                 VStack(spacing:16){
-                    if panel == .search && sending {
+                    if typing {
+                        let tooLong=fieldText.wrappedValue.utf8.count>512
+                        Text(tooLong ? "Сократите текст до 512 байт.":hint)
+                            .font(.footnote).foregroundStyle(tooLong ? Color.red:Color.secondary)
+                    } else if panel == .search && sending {
                         ProgressView("Открываю поиск…")
                         Text(draft).font(.headline)
-                    } else if !typing {
+                    } else {
                         Button{if speech.active {speech.finish()} else {listen()}}label:{
                             Image(systemName:speech.active ? "stop.fill":"mic.fill")
                                 .font(.largeTitle).foregroundStyle(.white).frame(width:76,height:76)
@@ -243,19 +242,20 @@ struct InputSheet:View {
                             Text(home.console==nil ? "«Пауза», «громче», «открой YouTube», «найди Интерстеллар»":"«Тише», «громче», «проектор»")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
-                    } else {
-                        composer
                     }
                     if !error.isEmpty || !speech.error.isEmpty {Text(error.isEmpty ? speech.error:error).foregroundStyle(.red)}
                     if !speech.error.isEmpty && home.console==nil && !typing {
                         Button("Ввести вручную"){typing=true;focused=true;speech.error=""}
                     }
-                }.padding(20)
+                }.padding(.horizontal,16).padding(.vertical,typing ? 6:20)
             }
+            .safeAreaInset(edge:.bottom,spacing:0){if typing {composer}}
             .navigationTitle(home.console?.name ?? home.d.name).navigationBarTitleDisplayMode(.inline)
             .toolbar{
-                ToolbarItem(placement:.cancellationAction){
-                    Button{close()}label:{Label("Закрыть",systemImage:"xmark")}
+                if !typing {
+                    ToolbarItem(placement:.cancellationAction){
+                        Button{close()}label:{Label("Закрыть",systemImage:"xmark")}
+                    }
                 }
             }
         }

@@ -787,7 +787,7 @@ private struct APKInstaller:View {
         home.consoleID==nil && home.d.id==device.id && home.d.host==device.host && home.d.adbPort==device.adbPort
     }
     private var enabled:Bool {device.usesADB || device.projectorADB}
-    private func choose(_ result:Result<URL,Error>){
+    private func choose(_ result:Swift.Result<URL,Error>){
         guard case let .success(url)=result else{
             if case let .failure(error)=result {message=error.localizedDescription}
             return
@@ -800,9 +800,9 @@ private struct APKInstaller:View {
                     let scoped=url.startAccessingSecurityScopedResource()
                     defer {if scoped {url.stopAccessingSecurityScopedResource()}}
                     var readError:NSError?
-                    var copy:Result<APKFile,Error>?
+                    var copy:Swift.Result<APKFile,Error>?
                     NSFileCoordinator(filePresenter:nil).coordinate(readingItemAt:url,options:.withoutChanges,error:&readError){source in
-                        copy=Result{try APKFile(copying:source)}
+                        copy=Swift.Result{try APKFile(copying:source)}
                     }
                     if let readError {throw readError}
                     guard let copy else{throw APKError.changed}

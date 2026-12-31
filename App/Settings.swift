@@ -19,7 +19,7 @@ struct RemoteSettings:View {
                             HStack{
                                 Label("ADB проектора",systemImage:"videoprojector")
                                 Spacer()
-                                Text(p.projectorADB ? "Проверить":"Подключить").font(.subheadline)
+                                Text(p.projectorADB ? "Настроено":"Подключить").font(.subheadline)
                                 Image(systemName:"chevron.right").font(.caption)
                             }
                         }
@@ -47,7 +47,7 @@ struct RemoteSettings:View {
                     }
                     if home.d.kind == .stick {
                         if home.d.usesADB {
-                            StickIcons(home:home)
+                            if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
                             Button("Обновить список по ADB"){home.reload()}.disabled(home.loading)
                         }
                         Button{pin="";pairing=true;home.connect(pair:true)}label:{Label("Сопрячь пульт со стиком",systemImage:"link")}
@@ -217,12 +217,9 @@ struct DeviceEditor:View {
                             get:{value.usesADB},
                             set:{on in
                                 value.adbPort=on ? 5555:nil
-                                if on && value.adbIcons==nil {value.adbIcons=true}
                                 port=on ? "5555":""
                             }))
                         if value.usesADB {
-                            Toggle("Названия и иконки со стика",isOn:Binding(
-                                get:{value.adbIcons==true},set:{value.adbIcons=$0}))
                             Text("Для чтения иконок Beam временно запускает BeamCatalog через ADB без установки APK. После завершения файл удаляется.").font(.footnote).foregroundStyle(.secondary)
                             HStack{
                                 Text("Порт")
@@ -411,8 +408,6 @@ struct ProjectorSetup:View {
     @State private var icons:Bool
     @State private var client:StickADB?
     @State private var message=""
-    @State private var passed=false
-    @State private var failed=false
 
     init(home:Home,device:Device){
         self.home=home;self.device=device
@@ -433,37 +428,30 @@ struct ProjectorSetup:View {
         return p
     }
     private func reset(){
-        client?.cancel();client=nil;message="";failed=false;passed=false
+        client?.cancel();client=nil;message=""
     }
-    private func run(_ action:ProjectorCommand?=nil){
+    private func connect(){
         guard let p=configured,client==nil else{return}
-        failed=false
         let link:StickADB
-        do {link=try StickADB(p)} catch {message=error.localizedDescription;failed=true;return}
+        do {link=try StickADB(p)} catch {message=error.localizedDescription;return}
         client=link
         message="Ожидание ответа. Если на проекторе появился запрос, разрешите подключение Beam."
         Task { @MainActor in
             defer {if client===link {client=nil}}
             do {
-                if let action {try await link.projector(action)}
-                else {try await link.verifyProjector()}
+                try await link.verifyProjector()
                 guard client===link,saved != nil else{return}
-                if action==nil {
-                    home.house.edit(device.id){current in
-                        current.useAppSwitch=p.useAppSwitch
-                        current.host=p.host;current.service=p.service;current.adbPort=p.adbPort
-                        current.preferProjectivyHDMI3=launcher;current.adbIcons=icons
-                    }
-                    home.sourceNotice=""
-                    passed=true
-                    message="ADB проектора подключён. Параметры сохранены."
-                    if home.d.id==device.id && home.console==nil {home.connect()}
-                } else {
-                    message="Проектор принял команду. Проверьте результат на экране."
+                home.house.edit(device.id){current in
+                    current.useAppSwitch=p.useAppSwitch
+                    current.host=p.host;current.service=p.service;current.adbPort=p.adbPort
+                    current.preferProjectivyHDMI3=p.preferProjectivyHDMI3;current.adbIcons=p.adbIcons
                 }
+                home.sourceNotice=""
+                if home.d.id==device.id {home.connect()}
+                dismiss()
             } catch {
                 guard client===link else{return}
-                failed=true;message=error.localizedDescription
+                message=error.localizedDescription
             }
         }
     }
@@ -495,28 +483,21 @@ struct ProjectorSetup:View {
                     Text("Если команда принята, но вход не сменился, выберите другой способ и подключитесь снова.")
                 }
                 Section {
-                    Button{run()}label:{
+                    Button{connect()}label:{
                         HStack{
                             if client != nil {ProgressView()}
-                            Text("Подключить и сохранить")
+                            Text(saved?.projectorADB==true ? "Сохранить":"Подключить")
                         }
                     }.disabled(configured==nil || client != nil)
                     if configured==nil {Text("Проверьте локальный IPv4 и порт.").foregroundStyle(.red)}
                     if !message.isEmpty {
-                        Text(message).font(.subheadline).foregroundStyle(failed ? Color.red:Color.primary)
+                        Text(message).font(.subheadline).foregroundStyle(client==nil ? Color.red:Color.primary)
                     }
-                    if client != nil {Button("Отменить проверку"){reset()}}
-                }
-                if passed {
-                    Section("Проверить на проекторе"){
-                        Button("Удержание «Домой»"){run(.recent)}
-                        Button("Удержание «Меню»"){run(.quickMenu)}
-                        Button("Переключить на HDMI 3"){run(.hdmi3)}
-                    }.disabled(client != nil)
+                    if client != nil {Button("Отменить подключение"){reset()}}
                 }
                 Section {
                     Toggle("Иконки через ADB",isOn:$icons)
-                } footer:{Text("Для иконок Beam временно запускает BeamCatalog без установки APK. Сохраните изменения кнопкой подключения.")}
+                } footer:{Text("Для иконок Beam временно запускает BeamCatalog без установки APK.")}
                 if saved?.projectorADB==true {
                     Button("Отключить ADB в Beam",role:.destructive){
                         reset()
@@ -533,18 +514,7 @@ struct ProjectorSetup:View {
             .onChange(of:icons){_,_ in reset()}
             .onDisappear{reset()}
             .navigationTitle("ADB проектора").navigationBarTitleDisplayMode(.inline)
-            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Закрыть"){dismiss()}}}
         }
-    }
-}
-
-struct StickIcons:View {
-    @ObservedObject var home:Home
-    var body:some View {
-        Toggle("Иконки со стика",isOn:Binding(
-            get:{home.d.adbIcons==true},set:{home.setStickIcons($0)}))
-        Text("Для чтения иконок Beam временно запускает BeamCatalog через ADB без установки APK.")
-            .font(.footnote).foregroundStyle(.secondary)
-        if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
     }
 }

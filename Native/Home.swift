@@ -64,12 +64,6 @@ import ItsytvCore
         edit{$0.toggleVisibility(tile.id)}
         snapshot(ready)
     }
-    func setStickIcons(_ enabled:Bool){
-        guard d.usesADB else{return}
-        edit{$0.adbIcons=enabled}
-        if !enabled {appImages=[:];artRevision=UUID().uuidString}
-        loadADB()
-    }
     var sources:[Device] { Self.inputs(room) }
     static func inputs(_ room:Room)->[Device] {
         guard let device=room.active else{return []}
@@ -85,10 +79,16 @@ import ItsytvCore
             live.contains(tile.id) ? tile:Tile(Shortcut.observed(tile.id).name,tile.id)
         }
     }
-    func reorder(_ offsets:IndexSet,_ position:Int){
-        var ids=tiles.map(\.id)
+    func moveApp(_ id:String,up:Bool,rows:[Tile]){
+        guard let i=rows.firstIndex(where:{$0.id==id}),rows.indices.contains(up ? i-1:i+1) else{return}
+        reorder(IndexSet(integer:i),up ? i-1:i+2,rows:rows)
+    }
+    func reorder(_ offsets:IndexSet,_ position:Int,rows:[Tile]){
+        guard !offsets.isEmpty,offsets.allSatisfy(rows.indices.contains),(0...rows.count).contains(position) else{return}
+        var ids=rows.map(\.id)
         ids.move(fromOffsets:offsets,toOffset:position)
-        edit{$0.appOrder=ids}
+        let all=tiles
+        edit{$0.applyOrder(ids,to:all)}
         snapshot(ready)
     }
     func returnToProjector(_ p:Device){
@@ -322,10 +322,8 @@ import ItsytvCore
         Task {
             guard switching==request else{return}
             if item.input==3 && p.projectorADB {
-                sourceNotice="HDMI 3 · переключение через ADB"
                 let ok=await adbProjector(p,.hdmi3)
                 guard switching==request else{return}
-                sourceNotice=""
                 if ok {return}
             }
             let info:String=await withCheckedContinuation{continuation in
@@ -341,11 +339,11 @@ import ItsytvCore
             } else {sourceNotice="HDMI "+String(item.input)+" · "+info}
         }
     }
-    private func adbProjector(_ device:Device,_ command:ProjectorCommand) async -> Bool {
+    private func adbProjector(_ device:Device,_ command:ProjectorCommand,prepared:StickADB?=nil) async -> Bool {
         projectorError=""
         guard device.projectorADB else{return false}
         let client:StickADB
-        do {client=try StickADB(device)} catch {projectorError=error.localizedDescription;return false}
+        do {client=try prepared ?? StickADB(device)} catch {projectorError=error.localizedDescription;return false}
         projectorClient?.cancel();projectorClient=client
         defer {if projectorClient===client {projectorClient=nil}}
         do {try await client.projector(command);return true}
@@ -382,17 +380,16 @@ import ItsytvCore
     private var held:(id:UUID,key:String)?
     private var repeatPending=false
     private var repeating:Task<Void,Never>?
-    func projectorHold(_ key:String){
-        guard d.kind == .projector,!projectorGesture else{return}
+    func projectorHold(_ key:String,prepared:StickADB?=nil){
+        guard d.kind == .projector,!projectorGesture else{prepared?.cancel();return}
         let token=epoch,device=d
+        sourceNotice=""
         projectorGesture=true
         Task {
             defer {projectorGesture=false}
             if device.projectorADB {
-                sourceNotice="Подтвердите ADB на проекторе, если появится запрос"
-                let ok=await adbProjector(device,key=="home" ? .recent:.quickMenu)
+                let ok=await adbProjector(device,key=="home" ? .recent:.quickMenu,prepared:prepared)
                 guard epoch==token else{return}
-                sourceNotice=""
                 if ok {return}
             }
             // Match the physical remote. Xiaomi handles held HOME separately from APP_SWITCH.
@@ -412,10 +409,10 @@ import ItsytvCore
             warning="Для запуска PatchWall подключите список приложений через ADB или Beam TV и обновите его."
         }
     }
-    func beginHold(_ key:String,id:UUID){
+    func beginHold(_ key:String,id:UUID,prepared:StickADB?=nil){
         if d.kind == .projector && (key=="home" || key=="menu") {
             endHold()
-            projectorHold(key)
+            projectorHold(key,prepared:prepared)
             return
         }
         guard ready else{return}
@@ -483,12 +480,12 @@ import ItsytvCore
                 if let package,let component=components[package] {
                     try await client.launch(component)
                 } else {
-                    let result=try await client.catalog(icons:device.adbIcons==true && !plain && package==nil)
+                    let result=try await client.catalog(icons:!plain && package==nil)
                     guard epoch==token,adb===client else{return}
                     components=result.components
                     if package==nil {
-                        if !result.icons.isEmpty || device.adbIcons != true {appImages=result.icons}
-                        else {appImages=appImages.filter{result.components[$0.key] != nil}}
+                        appImages=appImages.filter{result.components[$0.key] != nil}
+                        appImages.merge(result.icons){_,new in new}
                         artRevision=UUID().uuidString
                     }
                     let revision=UUID().uuidString
@@ -505,14 +502,14 @@ import ItsytvCore
                 guard epoch==token,adb===client else{return}
                 snapshot(ready)
                 adbStatus="ADB · приложений — "+String(apps.count)
-                if device.adbIcons==true {
+                if package==nil {
                     if appImages.isEmpty {
                         adbStatus += plain ? " · ошибка загрузки иконок":" · Android не вернул иконки"
                     } else {adbStatus += " · иконок — "+String(appImages.count)}
                 }
             } catch {
                 guard epoch==token,adb===client else{return}
-                if device.adbIcons==true && !plain && package==nil {
+                if !plain && package==nil {
                     loadADB(plain:true)
                     return
                 }

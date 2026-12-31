@@ -86,7 +86,6 @@ struct Console:View {
     @Environment(\.scenePhase) private var phase
     @Namespace private var selection
     @State private var power=false
-    @State private var confirmIcons=false
     @State private var setup:Device?
     @State private var general=false
     @State private var settings=false
@@ -192,10 +191,6 @@ struct Console:View {
                 }
             }.frame(maxWidth:.infinity).padding(.vertical,28).background(surface,in:RoundedRectangle(cornerRadius:30))
             audio
-            Button{home.projectorHold("menu")}label:{
-                Label("Быстрое меню проектора",systemImage:"slider.horizontal.3")
-                    .frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
-            }
             Button{home.returnToProjector(home.d)}label:{
                 Label("Вернуться на проектор",systemImage:"arrow.uturn.backward")
                     .frame(maxWidth:.infinity,minHeight:40)
@@ -431,13 +426,7 @@ struct Console:View {
             if home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil {
                 Button("Только недавние · подключить список"){settings=true}.font(.footnote)
             } else if home.d.usesADB {
-                if home.d.adbIcons != true {
-                    Button{confirmIcons=true}label:{Label("Включить иконки стика",systemImage:"photo.on.rectangle")}.font(.subheadline)
-                        .confirmationDialog("Для чтения иконок Beam временно запустит BeamCatalog на стике через ADB без установки APK.",isPresented:$confirmIcons,titleVisibility:.visible){
-                            Button("Включить и загрузить"){home.setStickIcons(true)}
-                            Button("Отмена",role:.cancel){}
-                        }
-                } else if home.appImages.isEmpty {
+                if home.appImages.isEmpty && !home.loading && !home.adbStatus.isEmpty {
                     Button{home.showLibrary=true}label:{Label(home.adbStatus,systemImage:"info.circle")}.font(.footnote)
                 }
             } else if home.tiles.isEmpty {
@@ -529,23 +518,22 @@ struct Library:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
     @State private var query=""
-    @State private var dragging:String?
     @State private var manual=""
-    private func appRow(_ tile:Tile)->some View {
+    private func moveButton(_ tile:Tile,_ rows:[Tile],up:Bool)->some View {
+        Button {
+            withAnimation {home.moveApp(tile.id,up:up,rows:rows)}
+        } label:{
+            Image(systemName:up ? "chevron.up":"chevron.down")
+                .font(.subheadline.weight(.semibold)).frame(width:40,height:44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.borderless)
+        .disabled((up ? rows.first:rows.last)?.id==tile.id)
+        .accessibilityLabel(tile.name+(up ? " выше":" ниже"))
+    }
+    private func appRow(_ tile:Tile,_ rows:[Tile])->some View {
         HStack(spacing:2){
-            Image(systemName:"line.3.horizontal").foregroundStyle(.secondary)
-                .frame(width:34,height:50).contentShape(Rectangle())
-                .onDrag{dragging=tile.id;return NSItemProvider(object:tile.id as NSString)}
-                .accessibilityLabel("Позиция "+tile.name)
-                .accessibilityAdjustableAction{direction in
-                    let ids=home.tiles.map(\.id)
-                    guard let i=ids.firstIndex(of:tile.id) else{return}
-                    switch direction {
-                    case .increment where i+1<ids.count:home.reorder(IndexSet(integer:i),i+2)
-                    case .decrement where i>0:home.reorder(IndexSet(integer:i),i-1)
-                    default:break
-                    }
-                }
+            moveButton(tile,rows,up:true)
+            moveButton(tile,rows,up:false)
             Button {home.launch(tile);dismiss()} label:{
                 HStack{
                     AppArt(device:home.d,tile:tile)
@@ -560,14 +548,12 @@ struct Library:View {
             }.buttonStyle(.borderless)
             .accessibilityLabel(home.d.isHidden(tile.id) ? "Показать на пульте":"Скрыть с пульта")
         }.contentShape(Rectangle())
-        .onDrop(of:[UTType.plainText],delegate:AppPosition(home:home,dragging:$dragging,target:tile.id))
     }
     var body:some View {
         NavigationStack{
             List{
                 Section{
-                    if home.d.usesADB {StickIcons(home:home)}
-                    else if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
+                    if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
                     Button(home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
                     if home.d.kind == .stick || home.d.kind == .projector {
                         TextField(home.d.kind == .stick ? "Пакет или ссылка https://":"Имя пакета",text:$manual)
@@ -575,15 +561,14 @@ struct Library:View {
                         Button("Открыть"){home.launch(Tile(manual,manual));dismiss()}.disabled(manual.isEmpty)
                     }
                     if home.d.kind == .stick {
-                        Button("YouTube"){home.launch(Tile("YouTube","com.google.android.youtube.tv"));dismiss()}
-                        Button("Netflix"){home.launch(Tile("Netflix","com.netflix.ninja"));dismiss()}
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
                     }
                 }
                 Section("Слева — порядок, справа — видимость"){
-                    ForEach(home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}){tile in
-                        appRow(tile)
-                    }
+                    let rows=home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}
+                    ForEach(rows){tile in
+                        appRow(tile,rows)
+                    }.onMove{from,to in home.reorder(from,to,rows:rows)}
                 }
             }
             .searchable(text:$query).navigationTitle("Приложения")
@@ -591,23 +576,6 @@ struct Library:View {
                 ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}
             }
         }
-    }
-}
-
-private struct AppPosition:DropDelegate {
-    let home:Home
-    @Binding var dragging:String?
-    let target:String
-    func dropUpdated(info:DropInfo)->DropProposal? { DropProposal(operation:.move) }
-    func performDrop(info:DropInfo)->Bool {
-        guard let source=dragging,source != target else{return false}
-        dragging=nil
-        Task { @MainActor in
-            let ids=home.tiles.map(\.id)
-            guard let from=ids.firstIndex(of:source),let to=ids.firstIndex(of:target) else{return}
-            withAnimation{home.reorder(IndexSet(integer:from),to>from ? to+1:to)}
-        }
-        return true
     }
 }
 
@@ -653,10 +621,23 @@ private struct KeyGesture:ViewModifier {
                     let id=UUID()
                     token=id
                     task=Task { @MainActor in
-                        try? await Task.sleep(nanoseconds:330_000_000)
-                        guard !Task.isCancelled,token==id else{return}
+                        let device=home.d
+                        var prepared:StickADB?
+                        if device.projectorADB && (key=="home" || key=="menu") {
+                            try? await Task.sleep(nanoseconds:140_000_000)
+                            guard !Task.isCancelled,token==id else{return}
+                            prepared=try? StickADB(device)
+                            prepared?.prepareHold()
+                            try? await Task.sleep(nanoseconds:150_000_000)
+                        } else {
+                            try? await Task.sleep(nanoseconds:330_000_000)
+                        }
+                        guard !Task.isCancelled,token==id,device.id==home.d.id else{
+                            prepared?.cancel()
+                            return
+                        }
                         held=true
-                        home.beginHold(key,id:id)
+                        home.beginHold(key,id:id,prepared:prepared)
                     }
                 }
                 .onEnded{_ in finish(tap:true)})

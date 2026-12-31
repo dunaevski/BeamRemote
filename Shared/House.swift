@@ -59,6 +59,14 @@ struct Device:Identifiable,Codable,Hashable {
         let order=(appOrder ?? []) + (catalog + recent).map(\.id)
         return order.compactMap{ids.insert($0).inserted ? byID[$0]:nil}
     }
+    // A search result only reorders its own slots. Keep every other row in place.
+    mutating func applyOrder(_ ids:[String],to rows:[Tile]){
+        let selected=Set(ids)
+        let all=rows.map(\.id)
+        guard ids.count==selected.count,selected.isSubset(of:Set(all)) else{return}
+        var moved=ids.makeIterator()
+        appOrder=all.map{selected.contains($0) ? (moved.next() ?? $0):$0}
+    }
     func shortTitle(returning:Bool)->String {
         switch kind {
         case .projector:return returning ? "Назад":"Проектор"

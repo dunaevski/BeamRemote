@@ -21,9 +21,18 @@ final class StickADB {
         projectorMode=device.projectorADB
         useAppSwitch=device.useAppSwitch==true
         preferProjectivy=device.preferProjectivyHDMI3==true
-        allowImages=device.adbIcons==true
+        allowImages=device.usesADB || device.adbIcons==true
         account="adb.identity."+device.id.uuidString
-        connection=NWConnection(host:NWEndpoint.Host(device.host),port:port,using:.tcp)
+        let tcp=NWProtocolTCP.Options()
+        tcp.noDelay=true
+        connection=NWConnection(host:NWEndpoint.Host(device.host),port:port,using:NWParameters(tls:nil,tcp:tcp))
+    }
+    private var handshake:Task<Void,Error>?
+    // Begin authentication during the gesture. No shell is opened until it becomes a hold.
+    func prepareHold(){
+        guard projectorMode,handshake==nil else{return}
+        connection.start(queue:DispatchQueue(label:"beam.adb.hold"))
+        handshake=Task {try await self.authorize()}
     }
     func cancel(){connection.cancel()}
 
@@ -111,8 +120,12 @@ final class StickADB {
         let timer=DispatchWorkItem{[connection] in connection.cancel()}
         DispatchQueue.global().asyncAfter(deadline:.now()+40,execute:timer)
         defer {timer.cancel();connection.cancel()}
-        connection.start(queue:DispatchQueue(label:"beam.adb"))
-        try await authorize()
+        if let handshake {
+            try await handshake.value
+        } else {
+            connection.start(queue:DispatchQueue(label:"beam.adb"))
+            try await authorize()
+        }
         let mode=input.isEmpty ? "shell:":"exec:"
         var offset=0
         try await send("OPEN",1,0,Data((mode+service+"\0").utf8))

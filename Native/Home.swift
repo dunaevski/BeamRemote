@@ -566,14 +566,17 @@ import ItsytvCore
         if d.kind == .apple,let button=buttons[held.key]{tv.release(button)}
         if d.kind == .stick{_ = Stick.shared.send(held.key,d.host,.END_LONG)}
     }
-    private func projectorPlayback(_ device:Device)async throws {
-        if device.projectorADB {
-            do {try await StickADB(device).projector(.playback);return}
+    func projectorPlayback(_ device:Device)async throws {
+        let route=device.projectorADB ? device.playbackRoute ?? .remote:.miLink
+        BeamLog.add("playback: "+route.rawValue)
+        if route != .miLink {
+            do {try await StickADB(device).projector(route == .session ? .mediaSession:.playback);return}
             catch {
                 guard device.id==d.id,!Task.isCancelled else{throw error}
                 if error is StickADB.Timeout {throw error}
             }
         }
+        BeamLog.add("playback: MiLink 85")
         if !(await ProjectorKey.send(85,host:device.host,hold:false)) {
             throw BeamError.message("Пауза недоступна. Проверьте ADB проектора.")
         }
@@ -698,11 +701,8 @@ enum InputPanel:String,Identifiable {
 }
 extension Home {
     func assistant(){
-        if console != nil || d.kind == .ya {openPanel(.voice);return}
-        if d.kind == .stick && (ready || !d.usesADB) {nativeAssistant();return}
-        if d.kind == .projector && !d.projectorADB {warning="Для ввода подключите ADB проектора.";return}
-        if d.kind == .apple && !ready {warning="Подключите Apple TV.";return}
-        openPanel(.search)
+        BeamLog.add(d.kind.rawValue+" mic: opened")
+        openPanel(console == nil ? .search:.voice)
     }
     func searchTV(_ text:String)async throws {
         guard console==nil,let request=TVSearchRequest(text) else{throw BeamError.message("Проверьте длину запроса.")}
@@ -716,13 +716,39 @@ extension Home {
             // Reuse the same target without resetting it on retries.
             for delay in [1200,900,1400] {
                 try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
-                guard token==epoch,inputPanel == .search else{throw CancellationError()}
+                guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
                 guard ready else{throw BeamError.message("Apple TV отключился.")}
                 tv.updateRemoteText(request.query)
                 if tv.keyboardFocused {break}
             }
+        } else if device.kind == .ya {
+            try await typeText(request.query)
+            try await Task.sleep(nanoseconds:350_000_000)
+            guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
+            press("enter")
         } else {
-            guard device.usesADB || device.projectorADB else{throw BeamError.message("Подключите ADB для поиска Google.")}
+            if device.kind == .stick,ready {
+                let previous=Stick.shared.keyboardRevision
+                if device.usesADB {
+                    // ADB key 84 opened KeyboardSearchActivity during diagnostics.
+                    try await StickADB(device).openStickSearch()
+                } else {
+                    _=Stick.shared.send("search",device.host)
+                }
+                for _ in 0..<20 {
+                    try await Task.sleep(nanoseconds:150_000_000)
+                    guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
+                    if Stick.shared.keyboardRevision != previous {
+                        try await typeText(request.query)
+                        try await Task.sleep(nanoseconds:400_000_000)
+                        guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
+                        _=Stick.shared.send("submit",device.host)
+                        return
+                    }
+                }
+                if !device.usesADB {throw BeamError.message("Стик не показал клавиатуру. Откройте поле и нажмите «Ввести».")}
+            }
+            guard device.usesADB || device.projectorADB else{throw BeamError.message("Подключите ADB в параметрах устройства.")}
             let client=try StickADB(device)
             textClient?.cancel();textClient=client
             defer {if textClient===client {textClient=nil}}

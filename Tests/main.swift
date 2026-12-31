@@ -249,7 +249,7 @@ func projection(_ value:ProjectorInput)->String {
     let script=value.pasteScript(size:3).replacingOccurrences(of:"/data/local/tmp/",with:NSTemporaryDirectory()+"/")
     return shellReply(shellMocks+script,Data([0,1,2])+value.bytes)
 }
-precondition(projection(cyrillic)=="BEAM_DONE\n")
+precondition(projection(cyrillic)=="BEAM_FIELD_OK\nBEAM_DONE\n")
 precondition(projection(direct)=="Hello%sTV%s123\nBEAM_DONE\n")
 print("Projector field, key fallback, browser, Google focus and background YouTube checks OK")
 
@@ -259,17 +259,17 @@ for query in ["'","A;B","$(id)","x\ny","100%s","Привет","a&b","x|y","x\0y"
     precondition(ProjectorInput(query)?.directScript==nil)
 }
 precondition(!TVSearchRequest.script.contains("input keyevent"))
-precondition(!TVSearchRequest.smartTubeScript.contains("katniss"))
+precondition(!search.smartTubeCommand.service.contains("katniss"))
 precondition(ProjectorCommand.home.script(preferProjectivy:false)=="input keyevent 3 && echo BEAM_DONE")
-let smartURL=String(decoding:search.smartTubeInput,as:UTF8.self)
-precondition(smartURL.removingPercentEncoding=="https://www.youtube.com/results?search_query=Привет мир & 42\n")
+let smartURL=search.smartTubeURL
+precondition(smartURL.removingPercentEncoding=="youtube://search?query=Привет мир & 42")
 let smartMocks="""
 sleep(){ :; }
 am(){ echo "Status: ok"; }
 dumpsys(){ echo "mCurrentFocus=Window{abc u0 org.smarttube.stable/.SearchTagsActivity}"; }
 
 """
-precondition(shellReply(smartMocks+TVSearchRequest.smartTubeScript,search.smartTubeInput)=="BEAM_SMARTTUBE_OPEN\n")
+precondition(shellReply(smartMocks+search.smartTubeCommand.service,search.smartTubeCommand.input)=="BEAM_SMARTTUBE_OPEN\n")
 let clipboardMock="app_process(){ echo BEAM_CLIP_READY; }\n"
 let clipboardScript=cyrillic.pasteScript(size:3).replacingOccurrences(of:"/data/local/tmp/",with:NSTemporaryDirectory()+"/")
 precondition(shellReply(clipboardMock+clipboardScript,Data([0,1,2])+cyrillic.bytes)=="BEAM_CLIP_READY\n")
@@ -301,7 +301,7 @@ gate.command("enter",at:stamp)
 precondition(!gate.consume(at:stamp.addingTimeInterval(3)))
 print("Coalesced IME, split RemoteStart, standby and keyboard dismissal checks OK")
 
-let mediaScript=ProjectorCommand.playback.script(preferProjectivy:false)
+let mediaScript=ProjectorCommand.mediaSession.script(preferProjectivy:false)
 func mediaTest(_ state:Int)->String {
     let mock="""
     sleep(){ :; }
@@ -326,3 +326,19 @@ precondition(!ProjectorCommand.accepted(shellReply(hdmiMocks+hdmiScript,Data()))
 let externalMocks=hdmiMocks.replacingOccurrences(of:"org.smarttube.stable/.BrowseActivity",with:"com.xiaomi.mitv.tvplayer/.ExternalSourceActivity")
 precondition(shellReply(externalMocks+hdmiScript,Data())=="BEAM_DONE\n")
 print("Projector pause/resume and HDMI focus checks OK")
+
+let ordinary=TVSearchRequest("Beam123")!.smartTubeCommand
+precondition(ordinary.input.isEmpty && ordinary.service.contains("youtube://search?query=Beam123"))
+let longSearch=TVSearchRequest(String(repeating:"я",count:250))!.smartTubeCommand
+precondition(!longSearch.input.isEmpty && longSearch.service.utf8.count<1018)
+precondition(shellReply(smartMocks+longSearch.service,longSearch.input)=="BEAM_SMARTTUBE_OPEN\n")
+let suspicious=TVSearchRequest("a' & $(id)")!
+precondition(!suspicious.smartTubeCommand.service.contains(suspicious.query))
+let browse=smartMocks.replacingOccurrences(of:"SearchTagsActivity",with:"BrowseActivity")
+precondition(shellReply(browse+ordinary.service,ordinary.input)=="BEAM_NO_SEARCH\n")
+let pauseMock="input(){ [ \"$1\" = dpad ] && [ \"$3\" = 85 ]; }\n"
+precondition(shellReply(pauseMock+ProjectorCommand.playback.script(preferProjectivy:false),Data())=="BEAM_DPAD\nBEAM_DONE\n")
+display.textViaField=true;display.playbackRoute = .miLink
+let savedRoute=try JSONDecoder().decode(Device.self,from:JSONEncoder().encode(display))
+precondition(savedRoute.playbackRoute == .miLink && savedRoute.textViaField==true)
+print("SmartTube search, DPAD media key and projector options OK")

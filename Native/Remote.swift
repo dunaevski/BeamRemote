@@ -109,6 +109,7 @@ final class Stick {
         voiceSession=nil;voiceToken=nil
     }
     var onKeyboard:(()->Void)?
+    var keyboardRevision:Int {ime.showCount}
     private var ime=StickIME()
     func typeText(_ value:String,_ ip:String)->Bool {
         guard connected(ip),let remote else{return false}
@@ -215,7 +216,7 @@ final class Stick {
     }
     func send(_ action:String,_ ip:String,_ direction:Direction = .SHORT) -> Bool {
         guard ready,ip == host,let connection = remote else { return false }
-        let keys:[String:UInt] = ["search":84,"volumeup":24,"volumedown":25,"apps":284,"up":19,"down":20,"left":21,"right":22,"enter":23,"home":3,"back":4,"power":26,"menu":82,"play":85]
+        let keys:[String:UInt] = ["submit":66,"search":84,"volumeup":24,"volumedown":25,"apps":284,"up":19,"down":20,"left":21,"right":22,"enter":23,"home":3,"back":4,"power":26,"menu":82,"play":85]
         if let n = keys[action], let key = Key(rawValue:n) { connection.send(KeyPress(key,direction)) }
         else if (action.hasPrefix("https://") || action.hasPrefix("market://details?id=")) && action.utf8.count < 120 { connection.send(DeepLink(action)) }
         else { return false }

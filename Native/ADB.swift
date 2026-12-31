@@ -3,6 +3,28 @@ import Security
 import Network
 import BigInt
 
+// In-memory only. Never pass URLs, shell source, transcripts or raw device replies.
+final class BeamLog:@unchecked Sendable {
+    private static let store=BeamLog()
+    private let lock=NSLock()
+    private var lines=[String]()
+    static func add(_ event:String){
+        store.lock.lock();defer{store.lock.unlock()}
+        let stamp=Int(ProcessInfo.processInfo.systemUptime)
+        store.lines.append("\(stamp) "+event)
+        if store.lines.count>48 {store.lines.removeFirst()}
+    }
+    static var report:String {
+        store.lock.lock();defer{store.lock.unlock()}
+        let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "?"
+        return (["Beam 3.8 ("+build+")"]+store.lines).joined(separator:"\n")
+    }
+    static func clear(){
+        store.lock.lock();defer{store.lock.unlock()}
+        store.lines.removeAll()
+    }
+}
+
 // Classic adbd TCP, one authorized stick and one shell stream per connection.
 // Never accept shell text or component names from shortcuts or widget URLs.
 final class StickADB {
@@ -14,6 +36,7 @@ final class StickADB {
     private var sendLimit=4096
     private let account:String
     private let projectorMode:Bool
+    private let textViaField:Bool
     private let useAppSwitch:Bool
     private let preferProjectivy:Bool
     private static let invalid=BeamError.message("Нет ответа по обычному ADB. Проверьте IP и порт сетевой отладки.")
@@ -23,6 +46,7 @@ final class StickADB {
         guard device.usesADB || device.projectorADB,validIP(device.host),let number=device.adbPort,
               let port=NWEndpoint.Port(rawValue:number) else{throw Self.invalid}
         projectorMode=device.projectorADB
+        textViaField=device.textViaField==true
         useAppSwitch=device.useAppSwitch==true
         preferProjectivy=device.preferProjectivyHDMI3==true
         account="adb.identity."+device.id.uuidString
@@ -140,6 +164,7 @@ final class StickADB {
         }
         let deadline=inputTimeout.map { DispatchTime.now() + $0 }
         var stage="подключение и авторизация"
+        if inputTimeout != nil {BeamLog.add(total==0 ? "ADB shell: start":"ADB exec: start")}
         var timer=watchdog(inputTimeout ?? 40)
         var renewed=DispatchTime.now()
         defer {timer.cancel();connection.cancel()}
@@ -195,14 +220,22 @@ final class StickADB {
                         try APKFile.check(reply)
                         throw APKError.changed
                     }
+                    if inputTimeout != nil {
+                        let tokens=reply.split(whereSeparator:{$0.isNewline})
+                        let flags=["BEAM_DONE","BEAM_DPAD","BEAM_FIELD_OK","BEAM_NO_FIELD","BEAM_UI_UNAVAILABLE","BEAM_CLIP_READY","BEAM_CLIP_DENIED","BEAM_CLIP_UNAVAILABLE","BEAM_SMARTTUBE_OPEN","BEAM_LAUNCH_ERROR","BEAM_NO_SEARCH","BEAM_WEB_OK","BEAM_SEARCH_OK"]
+                        let markers=flags.filter{tokens.contains(Substring($0))}
+                        BeamLog.add("ADB: "+(markers.isEmpty ? "closed":markers.joined(separator:" ")))
+                    }
                     return reply
                 default:throw Self.invalid
                 }
             }
         } catch {
             if let deadline,DispatchTime.now() >= deadline {
+                BeamLog.add("ADB timeout: "+stage)
                 throw Timeout(stage:stage)
             }
+            if inputTimeout != nil {BeamLog.add("ADB failed: "+stage)}
             throw error
         }
     }
@@ -216,16 +249,59 @@ final class StickADB {
     func projector(_ command:ProjectorCommand)async throws {
         guard projectorMode else{throw Self.invalid}
         let action:ProjectorCommand = command == .recent && useAppSwitch ? .appSwitch:command
-        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .hdmi3 ? 9:([.home,.playback].contains(command) ? 4:nil))
+        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .hdmi3 ? 9:([.home,.playback,.mediaSession].contains(command) ? 7:nil))
         guard ProjectorCommand.accepted(reply) else{
             throw BeamError.message("Проектор отклонил команду ADB")
         }
     }
+    func openStickSearch()async throws {
+        guard !projectorMode else{throw Self.invalid}
+        let result=try await execute("input keyevent 84 && echo BEAM_DONE",inputTimeout:6)
+        guard ProjectorCommand.accepted(result) else{throw BeamError.message("Стик не принял кнопку поиска.")}
+    }
+    func inspectProjector()async throws->String {
+        guard projectorMode else{throw Self.invalid}
+        let response=try await execute("""
+        echo "sdk=$(getprop ro.build.version.sdk)"
+        echo "cec=$(settings get global hdmi_control_enabled)"
+        echo "wake=$(settings get global hdmi_control_auto_wakeup_enabled)"
+        service list | grep -q hdmi_control && echo SERVICE
+        dumpsys input_method | grep -q 'mInputShown=true' && echo KEYBOARD
+        pm path org.smarttube.stable | grep -q '^package:' && echo SMARTTUBE
+        dumpsys media_session | grep -q 'state=PlaybackState' && echo MEDIA
+        echo PROBE_END
+        """,inputTimeout:10)
+        let lines=response.split(whereSeparator:{$0.isNewline}).map(String.init)
+        guard lines.contains("PROBE_END") else{throw Self.invalid}
+        func flag(_ key:String)->String {
+            if lines.contains(key+"=1"){return "вкл."}
+            if lines.contains(key+"=0"){return "выкл."}
+            return "нет данных"
+        }
+        let sdk=lines.first(where:{$0.hasPrefix("sdk=")}).flatMap{Int($0.dropFirst(4))}
+        let report=["Android SDK "+(sdk.map{String($0)} ?? "?"),"HDMI-CEC — "+flag("cec"),"Пробуждение — "+flag("wake"),
+            "Служба HDMI — "+(lines.contains("SERVICE") ? "есть":"не найдена"),
+            "SmartTube — "+(lines.contains("SMARTTUBE") ? "есть":"не найден"),
+            "Клавиатура — "+(lines.contains("KEYBOARD") ? "видна":"не обнаружена"),
+            "Медиасессия — "+(lines.contains("MEDIA") ? "есть":"не обнаружена")].joined(separator:"\n")
+        BeamLog.add(report)
+        return report
+    }
+    func openDeviceSettings()async throws {
+        guard projectorMode else{throw Self.invalid}
+        let result=try await execute("""
+        for action in android.settings.HDMI_CEC_SETTINGS android.settings.SETTINGS; do
+          if am start -W -a "$action" 2>&1 | grep -q '^Status: ok'; then echo BEAM_DONE; exit 0; fi
+        done
+        """,inputTimeout:12)
+        guard ProjectorCommand.accepted(result) else{throw BeamError.message("Удерживайте «Меню» → More settings.")}
+    }
     func search(_ request:TVSearchRequest)async throws {
         if projectorMode {
-            let reply=try await execute(TVSearchRequest.smartTubeScript,input:request.smartTubeInput,inputTimeout:15)
+            let command=request.smartTubeCommand
+            let reply=try await execute(command.service,input:command.input,inputTimeout:15)
             guard reply.split(whereSeparator:{$0.isNewline}).contains("BEAM_SMARTTUBE_OPEN") else{
-                throw BeamError.message("SmartTube не получил фокус. Откройте поиск в приложении и используйте клавиатуру Beam.")
+                throw BeamError.message("Не удалось подтвердить открытие поиска SmartTube. Откройте поиск в приложении и используйте клавиатуру Beam.")
             }
             return
         }
@@ -237,7 +313,8 @@ final class StickADB {
     }
     func typeText(_ text:String)async throws {
         guard projectorMode,let value=ProjectorInput(text) else{throw Self.invalid}
-        if let script=value.directScript {
+        if !textViaField,let script=value.directScript {
+            BeamLog.add("input: direct keys")
             let reply=try await execute(script,inputTimeout:8)
             guard ProjectorCommand.accepted(reply) else{
                 throw BeamError.message("Проектор отклонил input text. Выберите поле ввода.")
@@ -246,6 +323,7 @@ final class StickADB {
         }
         guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
               let utility=try? Data(contentsOf:url),utility.count<65536 else{throw Self.invalid}
+        BeamLog.add("input: Android field")
         let reply=try await execute(value.pasteScript(size:utility.count),input:utility+value.bytes,inputTimeout:15)
         guard ProjectorCommand.accepted(reply) else{
             if reply.contains("BEAM_PASSWORD") {

@@ -31,6 +31,9 @@ struct RemoteSettings:View {
                             .buttonStyle(.borderless).accessibilityLabel("Подключить заново")
                     }
                 }
+                NavigationLink{BeamDiagnostics(home:home)}label:{
+                    Label(home.d.kind == .projector ? "Диагностика и HDMI-CEC":"Диагностика",systemImage:"stethoscope")
+                }
                 Section("Персонализация"){
                     NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
                     Button{library=true}label:{Label("Приложения и порядок",systemImage:"square.grid.2x2.fill")}
@@ -586,5 +589,98 @@ struct ProjectorSetup:View {
             .navigationTitle("ADB проектора").navigationBarTitleDisplayMode(.inline)
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Закрыть"){dismiss()}}}
         }
+    }
+}
+
+
+private struct BeamDiagnostics:View {
+    @ObservedObject var home:Home
+    @State private var running=false
+    @State private var result=""
+    @State private var report=BeamLog.report
+    @State private var copied=false
+    @State private var pending:Task<Void,Never>?
+    private func test(_ label:String,_ run:@escaping (Device)async throws->String){
+        guard !running else{return}
+        let device=home.d
+        copied=false;running=true;result=""
+        BeamLog.add("test: "+label)
+        pending=Task { @MainActor in
+            defer {running=false;report=BeamLog.report}
+            do {
+                guard !Task.isCancelled,device.id==home.d.id else{return}
+                result=try await run(device)
+                BeamLog.add("test: reply")
+            } catch {
+                BeamLog.add("test: failed")
+                result=error.localizedDescription
+            }
+        }
+    }
+    private func sendSample(_ text:String){
+        test(text=="Beam123" ? "latin":"unicode"){_ in
+            try await home.typeText(text)
+            return "Проверьте текст в поле на проекторе."
+        }
+    }
+    var body:some View {
+        List {
+            if running {ProgressView("Проверяю…")}
+            if !result.isEmpty {Text(result).font(.subheadline).textSelection(.enabled)}
+            if home.d.kind == .projector {
+                Section {
+                    Button("Проверить ADB и HDMI-CEC"){
+                        test("probe"){device in try await StickADB(device).inspectProjector()}
+                    }
+                    Button("Открыть настройки проектора"){
+                        test("settings"){device in
+                            try await StickADB(device).openDeviceSettings()
+                            return "Проверьте меню настроек на проекторе."
+                        }
+                    }
+                } header:{Text("HDMI-CEC")} footer:{
+                    Text("Если открылись общие настройки, ищите HDMI Control или HDMI 控制 в разделах General (通用设置) и Inputs (输入源). «Нет данных» означает, что прошивка не сообщила статус. Beam не меняет эти параметры.")
+                }.disabled(running || !home.d.projectorADB)
+                if !home.d.projectorADB {Text("Сначала подключите ADB в параметрах проектора.")}
+                Section {
+                    Toggle("Латиница через поле Android",isOn:Binding(get:{home.d.textViaField==true},set:{v in home.edit{$0.textViaField=v}}))
+                    Button("Ввести Beam123"){sendSample("Beam123")}
+                    Button("Ввести «Привет»"){sendSample("Привет")}
+                    Button("Найти Beam123 в SmartTube"){
+                        test("smarttube"){_ in
+                            try await home.searchTV("Beam123")
+                            return "Окно поиска открыто. Проверьте запрос на экране."
+                        }
+                    }
+                } header:{Text("Ввод и поиск")} footer:{
+                    Text("Выберите пустое поле на проекторе. Пример может заменить текст и буфер обмена. Если Beam123 не появился, включите другой способ ввода латиницы и повторите тест.")
+                }.disabled(running || !home.d.projectorADB)
+                Section {
+                    Picker("Способ",selection:Binding(get:{home.d.playbackRoute ?? .remote},set:{v in home.edit{$0.playbackRoute=v}})){
+                        ForEach(PlaybackRoute.allCases,id:\.self){route in Text(route.rawValue).tag(route)}
+                    }
+                    Button("Пауза / продолжить"){
+                        test("playback"){device in
+                            try await home.projectorPlayback(device)
+                            return "Команда отправлена. Проверьте воспроизведение."
+                        }
+                    }
+                } header:{Text("Плеер")} footer:{
+                    Text("Запустите видео. Выбранный способ сохраняется для пульта и виджета. Без ADB доступен только MiLink.")
+                }.disabled(running)
+            }
+            Section {
+                Button(copied ? "Скопировано":"Скопировать отчёт"){
+                    report=BeamLog.report
+                    UIPasteboard.general.string=report
+                    copied=true
+                }
+                Text(report).font(.caption.monospaced()).textSelection(.enabled)
+                Button("Очистить",role:.destructive){BeamLog.clear();report=BeamLog.report;copied=false;result=""}
+            } header:{Text("Последние команды")} footer:{
+                Text("Хранятся в памяти до перезапуска. Без IP, голосовых записей и текста запросов.")
+            }
+        }.navigationTitle("Диагностика").navigationBarTitleDisplayMode(.inline)
+        .onDisappear{pending?.cancel()}
     }
 }

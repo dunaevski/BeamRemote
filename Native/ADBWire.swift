@@ -60,12 +60,19 @@ struct StickCatalog {
 // Only fixed projector actions are sent. The source number is a Xiaomi
 // ExternalSourceActivity input ID, not an Android key code.
 enum ProjectorCommand {
-    case recent, quickMenu, hdmi3, appSwitch, playback, assistant, home
+    case recent, quickMenu, hdmi3, appSwitch, playback, mediaSession, assistant, home
     func script(preferProjectivy:Bool)->String {
         switch self {
         case .home:return "input keyevent 3 && echo BEAM_DONE"
         case .assistant:return "am start -W -a android.intent.action.VOICE_ASSIST 2>&1 | grep -q '^Status: ok' && echo BEAM_DONE || (input keyevent 231 && echo BEAM_DONE)"
         case .playback:
+            // SmartTube handles KEYCODE_MEDIA_PLAY_PAUSE in its player.
+            return """
+            out=$(input dpad keyevent 85 2>&1)
+            if [ $? = 0 ] && [ -z "$out" ]; then echo BEAM_DPAD; echo BEAM_DONE
+            else input keyevent 85 && echo BEAM_DONE; fi
+            """
+        case .mediaSession:
             // Use an explicit action for an active YouTube session. Retrying
             // the same action cannot undo a delayed pause like a second toggle.
             return """
@@ -266,7 +273,11 @@ struct ProjectorInput {
         export BEAM_INPUT
         result=$(BEAM_ASCII=\(ascii ? 1:0) CLASSPATH=\(file) app_process /system/bin BeamCatalog input 2>&1)
         case "$result" in
-          *BEAM_FIELD_OK*) echo BEAM_DONE ;;
+          *BEAM_NO_FIELD*) echo BEAM_NO_FIELD ;;
+          *BEAM_UI_UNAVAILABLE*) echo BEAM_UI_UNAVAILABLE ;;
+        esac
+        case "$result" in
+          *BEAM_FIELD_OK*) echo BEAM_FIELD_OK; echo BEAM_DONE ;;
           *BEAM_PASSWORD*) echo BEAM_PASSWORD ;;
           *BEAM_CLIP_READY*) echo BEAM_CLIP_READY ;;
           *BEAM_CLIP_DENIED*) echo BEAM_CLIP_DENIED ;;
@@ -371,18 +382,28 @@ struct TVSearchRequest {
         query=cleaned
         input=Data((cleaned+"\nhttps://www.google.com/search?q="+encoded+"\n").utf8)
     }
-    var smartTubeInput:Data {
-        let encoded=query.addingPercentEncoding(withAllowedCharacters:.alphanumerics)!
-        return Data(("https://www.youtube.com/results?search_query="+encoded+"\n").utf8)
+    var smartTubeURL:String {
+        let safe=CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        return "youtube://search?query="+(query.addingPercentEncoding(withAllowedCharacters:safe) ?? "")
     }
-    static let smartTubeScript="""
-    IFS= read -r url || exit 1
-    pkg=org.smarttube.stable
-    if am start -W -a android.intent.action.VIEW -p "$pkg" -d "$url" 2>&1 | grep -q '^Status: ok'; then
-      sleep 1
-      dumpsys window | grep 'mCurrentFocus=' | grep -Fq " $pkg/" && echo BEAM_SMARTTUBE_OPEN
-    fi
-    """
+    // Older Android 6 adbd versions can block on stdin. The inline URI only
+    // contains our fixed prefix, ASCII letters/digits and percent escapes.
+    var smartTubeCommand:(service:String,input:Data) {
+        let script="""
+        pkg=org.smarttube.stable
+        am start -a android.intent.action.VIEW -n "$pkg/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity" -d "$url" 2>&1 | grep -Eq 'Error|Exception' && { echo BEAM_LAUNCH_ERROR; exit 1; }
+        for i in 1 2 3 4; do
+          sleep 1
+          if dumpsys window | grep 'mCurrentFocus=' | grep -Eq 'org[.]smarttube[.]stable/.*Search.*Activity'; then
+            echo BEAM_SMARTTUBE_OPEN; exit 0
+          fi
+        done
+        echo BEAM_NO_SEARCH
+        """
+        let inline="url='"+smartTubeURL+"'\n"+script
+        if inline.utf8.count<=1000 {return (inline,Data())}
+        return ("IFS= read -r url || exit 1\n"+script,Data((smartTubeURL+"\n").utf8))
+    }
     static let script="""
     IFS= read -r query || exit 1
     IFS= read -r url || exit 1

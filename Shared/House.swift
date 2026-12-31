@@ -29,6 +29,9 @@ struct Tile:Identifiable,Codable,Hashable {
     var icon:String?
     init(_ name:String,_ id:String,_ icon:String? = nil){ self.id=id; self.name=name; self.icon=icon }
 }
+enum PlaybackRoute:String,Codable,CaseIterable {
+    case remote="Кнопка пульта", session="Медиасессия", miLink="MiLink"
+}
 struct Device:Identifiable,Codable,Hashable {
     var id = UUID()
     var name:String
@@ -40,6 +43,8 @@ struct Device:Identifiable,Codable,Hashable {
     var appleID = ""
     var adbPort:UInt16?
     var useAppSwitch:Bool?
+    var playbackRoute:PlaybackRoute?
+    var textViaField:Bool?
     var preferProjectivyHDMI3:Bool?
     var projectorADB:Bool {kind == .projector && (adbPort ?? 0)>0}
     var usesADB:Bool {kind == .stick && (adbPort ?? 0)>0}

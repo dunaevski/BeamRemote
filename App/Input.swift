@@ -7,6 +7,7 @@ import ItsytvCore
 private final class VoiceCapture:ObservableObject {
     @Published var active=false
     @Published var transcript=""
+    @Published var recording=false
     @Published var error=""
     private var engine:AVAudioEngine?
     private var request:SFSpeechAudioBufferRecognitionRequest?
@@ -45,13 +46,15 @@ private final class VoiceCapture:ObservableObject {
                 let node=engine.inputNode,format=node.outputFormat(forBus:0)
                 guard format.sampleRate>0,format.channelCount>0 else{fail("Микрофон недоступен.");return}
                 let request=SFSpeechAudioBufferRecognitionRequest()
+                request.taskHint = .dictation
                 request.requiresOnDeviceRecognition=recognizer.supportsOnDeviceRecognition
                 request.shouldReportPartialResults=true
                 self.request=request
                 request.contextualStrings=["Пауза","Продолжить","Домой","Apple TV","Стик","Проектор","Громче","Тише"]
                 node.installTap(onBus:0,bufferSize:1024,format:format){buffer,_ in request.append(buffer)}
                 self.engine=engine
-                engine.prepare();try engine.start()
+                engine.prepare();try engine.start();recording=true
+                BeamLog.add("speech: recording")
                 recognition=recognizer.recognitionTask(with:request){[weak self] result,problem in
                     let text=result?.bestTranscription.formattedString
                     let final=result?.isFinal==true
@@ -68,7 +71,10 @@ private final class VoiceCapture:ObservableObject {
                                 self?.finish()
                             }
                         }
-                        if let message {self.fail(message)}
+                        if let message {
+                            if !self.transcript.isEmpty {self.finish()}
+                            else {self.fail(message)}
+                        }
                     }
                 }
                 timeout=Task { [weak self] in
@@ -79,15 +85,32 @@ private final class VoiceCapture:ObservableObject {
             } catch {fail(error.localizedDescription)}
         }
     }
-    private func fail(_ message:String){stop();error=message}
+    private func fail(_ message:String){
+        BeamLog.add("speech: failed")
+        stop();error=message
+    }
+    func endRecording(){
+        guard recording else{return}
+        recording=false
+        engine?.stop()
+        request?.endAudio()
+        let id=session
+        silence?.cancel()
+        silence=Task { [weak self] in
+            try? await Task.sleep(nanoseconds:1_800_000_000)
+            guard !Task.isCancelled,self?.session==id else{return}
+            self?.finish()
+        }
+    }
     func finish(){
         let text=transcript,done=completion
+        BeamLog.add(text.isEmpty ? "speech: empty":"speech: transcript ready")
         stop()
         if text.isEmpty {error="Не расслышал. Попробуйте ещё раз."}
         else {done?(text)}
     }
     func stop(){
-        session=UUID();active=false;completion=nil
+        session=UUID();active=false;recording=false;completion=nil
         timeout?.cancel();silence?.cancel()
         engine?.stop();engine?.inputNode.removeTap(onBus:0);engine=nil
         request?.endAudio();recognition?.cancel()
@@ -113,14 +136,13 @@ struct InputSheet:View {
 
     private func listen(){
         error=""
-        if !typing {focused=false}
+        focused=false
         let device=home.d.id,console=home.consoleID
         speech.start{text in
             guard home.d.id==device,home.consoleID==console else{return}
             if panel == .search && !typing {
                 draft=text
-                if home.d.kind == .projector {typing=true;focused=true}
-                else {submitSearch()}
+                typing=true;focused=true
                 return
             }
             let action:SpokenAction=typing ? .dictate(text):.parse(text)
@@ -141,16 +163,19 @@ struct InputSheet:View {
     private func submitSearch(){
         guard !sending,!draft.isEmpty else{return}
         let device=home.d.id,text=draft
-        sending=true;error=""
+        BeamLog.add(home.d.kind.rawValue+" search: requested")
+        sending=true;error="";speech.error=""
         submission=Task {
             defer {sending=false}
             guard !Task.isCancelled,device==home.d.id else{return}
             do {
                 try await home.searchTV(text)
+                BeamLog.add("search: command completed")
                 guard !Task.isCancelled,device==home.d.id else{return}
                 close()
             } catch {
                 guard !Task.isCancelled else{return}
+                BeamLog.add("search: failed")
                 self.error=error.localizedDescription
                 typing=true
             }
@@ -159,16 +184,18 @@ struct InputSheet:View {
     private func send(){
         guard !draft.isEmpty,!sending,!speech.active else{return}
         sending=true;error="";speech.error=""
+        BeamLog.add(home.d.kind.rawValue+" input: requested")
         let device=home.d.id,text=draft
         submission=Task {
             defer {sending=false}
             guard !Task.isCancelled,device==home.d.id else{return}
             do {
                 try await home.typeText(text)
+                BeamLog.add("input: command completed")
                 guard !Task.isCancelled,device==home.d.id else{return}
                 close()
             }
-            catch {self.error=error.localizedDescription}
+            catch {BeamLog.add("input: failed");self.error=error.localizedDescription}
         }
     }
     private var fieldText:Binding<String> {
@@ -182,8 +209,7 @@ struct InputSheet:View {
             focused=true
             return
         }
-        if panel == .search && home.d.kind == .stick {submitSearch()}
-        else {send()}
+        send()
     }
     private var composer:some View {
         HStack(spacing:8){
@@ -191,13 +217,19 @@ struct InputSheet:View {
                 Image(systemName:"magnifyingglass").accessibilityHidden(true)
                 TextField(speech.active ? "Слушаю…":"Поиск",text:fieldText)
                     .focused($focused).textFieldStyle(.plain)
-                    .submitLabel(panel == .search && home.d.kind != .projector ? .search:.send)
+                    .submitLabel(.send)
                     .onSubmit {submitField()}
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                     .allowsHitTesting(!speech.active && !sending)
                 if sending {ProgressView().frame(width:44)}
                 else {
-                    Button{if speech.active {speech.finish()} else {listen()}}label:{
+                    if panel == .keyboard && !draft.isEmpty && !speech.active {
+                        Button{submitField()}label:{
+                            Image(systemName:"arrow.up.circle.fill").foregroundStyle(Color.accentColor)
+                                .frame(width:44,height:48)
+                        }.accessibilityLabel("Отправить текст")
+                    }
+                    Button{if speech.active {speech.endRecording()} else {listen()}}label:{
                         Image(systemName:speech.active ? "stop.circle.fill":"mic")
                             .foregroundStyle(speech.active ? Color.red:Color.primary)
                             .frame(width:44,height:48).contentShape(Rectangle())
@@ -210,7 +242,14 @@ struct InputSheet:View {
         }.font(.title3).buttonStyle(.plain).padding(.horizontal,10).padding(.bottom,8)
     }
     private var hint:String {
-        if panel == .search && home.d.kind == .stick {return "Запрос передаётся на ТВ через ADB."}
+        if panel == .search {
+            switch home.d.kind {
+            case .projector:return "Поиск откроется в SmartTube. Для ввода выберите поле на проекторе. Не вводите пароли."
+            case .stick:return "Поиск откроется на стике. Для ввода сначала выберите поле в приложении."
+            case .apple:return "Поиск откроется на Apple TV. Для ввода сначала выберите поле в приложении."
+            default:return "Откройте поле поиска на ТВ. «Найти» введёт текст и нажмёт OK."
+            }
+        }
         switch home.d.kind {
         case .projector:return "«Отправить» вводит текст в выбранное поле проектора. Возможна замена текста и буфера обмена. Не вводите пароли."
         case .ya:return "Нужны Beam TV 3.0 и Android 13 или новее. Выберите текстовое поле на ТВ."
@@ -230,26 +269,24 @@ struct InputSheet:View {
                         ProgressView("Открываю поиск…")
                         Text(draft).font(.headline)
                     } else {
-                        Button{if speech.active {speech.finish()} else {listen()}}label:{
+                        Button{if speech.active {speech.endRecording()} else {listen()}}label:{
                             Image(systemName:speech.active ? "stop.fill":"mic.fill")
                                 .font(.largeTitle).foregroundStyle(.white).frame(width:76,height:76)
                                 .background(speech.active ? Color.red:Color.accentColor,in:Circle())
                         }.accessibilityLabel(speech.active ? "Завершить запись":"Начать запись")
-                        Text(speech.transcript.isEmpty ? (speech.active ? "Слушаю…":"Голосовая команда"):speech.transcript)
+                        Text(speech.transcript.isEmpty ? (speech.active ? (speech.recording ? "Слушаю…":"Подождите…"):"Голосовой ввод"):speech.transcript)
                             .font(.title3.weight(.medium))
-                        if panel == .search && home.d.kind == .projector {
-                            Text("Продиктуйте текст. Затем выберите поиск в SmartTube или отправьте текст в открытое поле проектора.")
+                        if panel == .search {
+                            Text("Продиктуйте запрос. После паузы можно исправить текст, запустить поиск или ввести его в открытое поле.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        } else if panel == .search {
-                            Text(home.d.kind == .apple ? "Скажите, что найти на Apple TV. iPhone передаст распознанный текст в поле поиска.":"Скажите, что найти в Google. Запрос откроется на ТВ в приложении Google или в браузере.")
-                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            Button("Ввести вручную"){speech.stop();typing=true;focused=true;speech.error=""}
                         } else {
                             Text(home.console==nil ? "«Пауза», «громче», «открой YouTube», «найди Интерстеллар»":"«Тише», «громче», «проектор»")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
                     }
                     if !typing && (!error.isEmpty || !speech.error.isEmpty) {Text(error.isEmpty ? speech.error:error).foregroundStyle(.red)}
-                    if !speech.error.isEmpty && home.console==nil && !typing {
+                    if panel != .search && !speech.error.isEmpty && home.console==nil && !typing {
                         Button("Ввести вручную"){typing=true;focused=true;speech.error=""}
                     }
                 }.padding(.horizontal,16).padding(.vertical,typing ? 6:20)
@@ -257,10 +294,14 @@ struct InputSheet:View {
             .safeAreaInset(edge:.bottom,spacing:0){
                 if typing {
                     VStack(spacing:8){
-                        if panel == .search && home.d.kind == .projector {
-                            Button{submitSearch()}label:{Label("Найти в SmartTube",systemImage:"magnifyingglass")}
-                                .buttonStyle(.bordered)
-                                .disabled(speech.active || sending || draft.isEmpty || draft.utf8.count>512)
+                        if panel == .search {
+                            HStack {
+                                Button{submitField()}label:{Label("Ввести",systemImage:"keyboard").frame(maxWidth:.infinity)}
+                                    .buttonStyle(.bordered)
+                                Button{submitSearch()}label:{Label("Найти",systemImage:"magnifyingglass").frame(maxWidth:.infinity)}
+                                    .buttonStyle(.borderedProminent)
+                            }.controlSize(.large).padding(.horizontal,12)
+                            .disabled(speech.active || sending || draft.isEmpty || draft.utf8.count>512)
                         }
                         composer
                     }

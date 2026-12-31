@@ -47,28 +47,58 @@ public final class BeamCatalog {
                 // Marshmallow supports ACTION_SET_TEXT but only has connect().
                 UiAutomation.class.getMethod("connect").invoke(ui);
             }
-            AccessibilityNodeInfo root=ui.getRootInActiveWindow();
-            if(root==null)return false;
-            AccessibilityNodeInfo field=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if(field==null || !field.isEditable() || !field.isEnabled())return false;
-            if(field.isPassword()){
-                System.out.println("BEAM_PASSWORD");
-                return true;
+            // On Leanback the active window can be the IME itself. Ask Android
+            // for the input focus across windows before checking the active root.
+            AccessibilityNodeInfo field=null;
+            for(int i=0;i<5 && field==null;i++){
+                if(i>0)android.os.SystemClock.sleep(120);
+                field=ui.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if(field==null || !field.isEditable()){
+                    AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+                    if(root!=null)field=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                }
+                if(field!=null && field.isPassword()){
+                    System.out.println("BEAM_PASSWORD");
+                    return true;
+                }
+                if(field!=null && (!field.isEditable() || !field.isEnabled()))field=null;
             }
+            if(field==null){System.out.println("BEAM_NO_FIELD");return false;}
             Bundle args=new Bundle();
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text);
-            if(!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args))return false;
+            if(!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args)){
+                // KEYCODE_PASTE is not handled by Android 6. Use the edit
+                // control's own paste action, only while the same field is focused.
+                if(!field.refresh() || !field.isFocused() || field.isPassword())return false;
+                setClipboard(text);
+                if(!field.performAction(AccessibilityNodeInfo.ACTION_PASTE)){
+                    System.out.println("BEAM_CLIP_READY");
+                    return true;
+                }
+            }
             System.out.println("BEAM_FIELD_OK");
             return true;
         } catch(Exception unsupported) {
+            System.out.println("BEAM_UI_UNAVAILABLE");
             return false;
         } finally {
             if(ui!=null)try {UiAutomation.class.getMethod("disconnect").invoke(ui);} catch(Exception ignored) {}
             worker.quitSafely();
         }
     }
+    private static Context system;
+    private static void setClipboard(String text)throws Exception {
+        Context shell=system.createPackageContext("com.android.shell",0);
+        android.content.ClipboardManager clipboard=(android.content.ClipboardManager)
+            shell.getSystemService(Context.CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Beam",text));
+    }
     public static void main(String[] args)throws Exception {
         Looper.prepareMainLooper();
+        Class<?> thread=Class.forName("android.app.ActivityThread");
+        Object runtime=thread.getMethod("systemMain").invoke(null);
+        Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
+        system=context;
         boolean input=args.length==1 && args[0].equals("input");
         String text=input ? System.getenv("BEAM_INPUT") : null;
         if(input){
@@ -79,15 +109,9 @@ public final class BeamCatalog {
                 return;
             }
         }
-        Class<?> thread=Class.forName("android.app.ActivityThread");
-        Object runtime=thread.getMethod("systemMain").invoke(null);
-        Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
         if(input){
             try {
-                Context shell=context.createPackageContext("com.android.shell",0);
-                android.content.ClipboardManager clipboard=(android.content.ClipboardManager)
-                    shell.getSystemService(Context.CLIPBOARD_SERVICE);
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Beam",text));
+                setClipboard(text);
                 System.out.println("BEAM_CLIP_READY");
             } catch(Exception failure) {
                 System.out.println("BEAM_CLIP_DENIED");

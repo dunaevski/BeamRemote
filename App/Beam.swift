@@ -581,6 +581,7 @@ struct Library:View {
     @Environment(\.dismiss) private var dismiss
     @State private var query=""
     @State private var manual=""
+    @State private var installTarget:Device?
     @GestureState private var drag:(id:String,dy:CGFloat)? = nil
     @ScaledMetric(relativeTo:.body) private var labelHeight:CGFloat=24
     private var rowHeight:CGFloat {max(66,labelHeight+12)}
@@ -648,6 +649,7 @@ struct Library:View {
                     if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
                     Button(home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
                     if home.d.kind == .stick || home.d.kind == .projector {
+                        Button{installTarget=home.d}label:{Label("Установить APK",systemImage:"square.and.arrow.down")}
                         TextField(home.d.kind == .stick ? "Пакет или ссылка https://":"Имя пакета",text:$manual)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                         Button("Открыть"){home.launch(Tile(manual,manual));dismiss()}.disabled(manual.isEmpty)
@@ -668,6 +670,7 @@ struct Library:View {
                     }
                 }
             }
+            .sheet(item:$installTarget){device in APKInstaller(home:home,device:device)}
             .searchable(text:$query).navigationTitle("Приложения")
             .toolbar{
                 ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}
@@ -764,5 +767,131 @@ struct SourceIcon:View {
         Image(systemName:symbol).symbolRenderingMode(.monochrome)
             .font(.system(size:23,weight:.medium)).frame(width:44,height:44)
             .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
+    }
+}
+
+private struct APKInstaller:View {
+    @ObservedObject var home:Home
+    let device:Device
+    @Environment(\.dismiss) private var dismiss
+    @State private var picking=false
+    @State private var preparing=false
+    @State private var file:APKFile?
+    @State private var transfer:Task<Void,Never>?
+    @State private var client:StickADB?
+    @State private var progress=0.0
+    @State private var message=""
+    @State private var installed=false
+    @State private var confirming=false
+    private var sameDevice:Bool {
+        home.consoleID==nil && home.d.id==device.id && home.d.host==device.host && home.d.adbPort==device.adbPort
+    }
+    private var enabled:Bool {device.usesADB || device.projectorADB}
+    private func choose(_ result:Result<URL,Error>){
+        guard case let .success(url)=result else{
+            if case let .failure(error)=result {message=error.localizedDescription}
+            return
+        }
+        preparing=true;message="";installed=false;file=nil
+        Task {
+            defer {preparing=false}
+            do {
+                let apk=try await Task.detached(priority:.userInitiated){
+                    let scoped=url.startAccessingSecurityScopedResource()
+                    defer {if scoped {url.stopAccessingSecurityScopedResource()}}
+                    var readError:NSError?
+                    var copy:Result<APKFile,Error>?
+                    NSFileCoordinator(filePresenter:nil).coordinate(readingItemAt:url,options:.withoutChanges,error:&readError){source in
+                        copy=Result{try APKFile(copying:source)}
+                    }
+                    if let readError {throw readError}
+                    guard let copy else{throw APKError.changed}
+                    return try copy.get()
+                }.value
+                if sameDevice {file=apk}
+            } catch {message=error.localizedDescription}
+        }
+    }
+    private func cancel(){
+        transfer?.cancel();client?.cancel()
+        transfer=nil;client=nil
+        message="Передача остановлена. Если APK уже получен, проверьте установку на устройстве."
+    }
+    private func install(){
+        guard let file,sameDevice,client==nil else{return}
+        let link:StickADB
+        do {link=try StickADB(device)} catch {message=error.localizedDescription;return}
+        client=link;progress=0;message=""
+        transfer=Task { @MainActor in
+            defer {if client===link {client=nil;transfer=nil}}
+            do {
+                try Task.checkCancellation()
+                try await link.install(file){fraction in
+                    Task { @MainActor in
+                        if client===link {progress=max(progress,fraction)}
+                    }
+                }
+                guard client===link,!Task.isCancelled else{return}
+                installed=true
+                message="Android подтвердил установку на «"+device.name+"»."
+                if sameDevice {home.reload()}
+            } catch {
+                if client===link {message=error.localizedDescription}
+            }
+        }
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("Устройство"){
+                    Label(device.name,systemImage:device.kind.symbol)
+                    LabeledContent("IP",value:device.host)
+                }
+                if !enabled {
+                    Section {
+                        Text("Включите ADB в параметрах устройства и подтвердите доступ на экране ТВ.")
+                    }
+                } else if !sameDevice {
+                    Text("Устройство изменилось. Откройте установку заново.")
+                } else {
+                    Section {
+                        if let file {
+                            Text(file.name).lineLimit(3)
+                            Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        if preparing {ProgressView("Проверяю APK…")}
+                        else if client==nil {
+                            Button{picking=true}label:{
+                                Label(file==nil ? "Выбрать APK":"Выбрать другой APK",systemImage:"folder")
+                            }
+                            if file != nil && !installed {Button("Установить"){confirming=true}}
+                        }
+                    } header:{Text("Файл на iPhone")} footer:{
+                        Text("Выбирайте одиночный APK из доверенного источника. Android может обновить уже установленное приложение. Наборы XAPK и APKS не поддерживаются.")
+                    }
+                    if client != nil {
+                        Section{
+                            ProgressView(value:progress)
+                            Text(progress==1 ? "Ожидаю подтверждения Android…":(progress==0 ? "Подключаюсь по ADB…":"Передано "+progress.formatted(.percent.precision(.fractionLength(0)))))
+                            Button("Остановить передачу",role:.cancel){cancel()}
+                        } footer:{Text("Оставьте Beam открытым и проверьте, нет ли запроса на экране ТВ.")}
+                    }
+                }
+                if !message.isEmpty {
+                    Section{Text(message).foregroundStyle(installed ? Color.green:Color.primary)}
+                }
+            }
+            .navigationTitle("Установка APK").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}.disabled(client != nil)}}
+            .fileImporter(isPresented:$picking,allowedContentTypes:[.data],onCompletion:choose)
+            .confirmationDialog("Установить «"+(file?.name ?? "")+"» на «"+device.name+"»?",isPresented:$confirming,titleVisibility:.visible){
+                Button("Установить"){install()}
+                Button("Отмена",role:.cancel){}
+            } message:{Text("Устройство "+device.host+". Существующая версия приложения может быть заменена.")}
+        }
+        .interactiveDismissDisabled(client != nil)
+        .onChange(of:sameDevice){_,valid in if !valid && client != nil {cancel()}}
+        .onDisappear{if client != nil {cancel()}}
     }
 }

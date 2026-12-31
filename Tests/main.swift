@@ -169,3 +169,29 @@ precondition(ProjectorInput("")==nil && ProjectorInput("a\0b")==nil && Projector
 precondition(ProjectorInput("100%s")?.direct==nil)
 precondition(ProjectorCommand.assistant.script(preferProjectivy:false).contains("VOICE_ASSIST"))
 print("Projector text paths, IME focus and Android TV voice packets OK")
+
+func testAPK()throws {
+    // Minimal ZIP directory fixture. Signature and manifest semantics are Android's job.
+    let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".apk")
+    defer {try? FileManager.default.removeItem(at:url)}
+    let name=Data("AndroidManifest.xml".utf8)
+    let local=ADBWire.le(0x04034b50)+Data(count:22)+ADBWire.le(UInt32(name.count))+name
+    let central=ADBWire.le(0x02014b50)+Data(count:24)+ADBWire.le(UInt32(name.count))+Data(count:14)+name
+    var archive=local+central+ADBWire.le(0x06054b50)
+    archive+=Data([0,0,0,0,1,0,1,0])
+    archive+=ADBWire.le(UInt32(central.count))
+    archive+=ADBWire.le(UInt32(local.count))
+    archive+=Data([0,0])
+    try archive.write(to:url)
+    let file=try APKFile(copying:url)
+    precondition(file.size==archive.count && file.url != url)
+    try Data("invalid".utf8).write(to:url)
+    precondition((try? APKFile(copying:url))==nil)
+    precondition((try? Data(contentsOf:file.url))==archive)
+    try APKFile.check("Performing Streamed Install\r\nSuccess\r\n")
+    for failure in ["","Failure [INSTALL_FAILED_VERSION_DOWNGRADE]","Success\nFailure","Not Success"] {
+        do {try APKFile.check(failure);preconditionFailure()} catch APKError.rejected { }
+    }
+}
+try testAPK()
+print("APK inspection, immutable file copy and Android install replies OK")

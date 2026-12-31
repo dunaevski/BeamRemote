@@ -238,3 +238,85 @@ struct ProjectorInput {
         """
     }
 }
+
+// Inspect the ZIP directory without unpacking any entries. Android checks the signature.
+enum APKError:LocalizedError {
+    case invalid,changed,rejected(String)
+    var errorDescription:String? {
+        switch self {
+        case .invalid:return "Выберите отдельный файл .apk с AndroidManifest.xml. Наборы XAPK, APKS и APKM не поддерживаются."
+        case .changed:return "Файл изменился или не прочитан полностью. Выберите его заново."
+        case .rejected(let reason):return reason
+        }
+    }
+}
+
+final class APKFile:Identifiable {
+    let id=UUID()
+    let name:String
+    let size:Int
+    let url:URL
+    init(copying original:URL)throws {
+        guard original.pathExtension.lowercased()=="apk",
+              try original.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile==true else{throw APKError.invalid}
+        name=original.lastPathComponent
+        let temp=FileManager.default.temporaryDirectory.appendingPathComponent("Beam-"+UUID().uuidString+".apk")
+        do {
+            try FileManager.default.copyItem(at:original,to:temp)
+            size=try Self.inspect(temp)
+            url=temp
+        } catch {try? FileManager.default.removeItem(at:temp);throw error}
+    }
+    deinit {try? FileManager.default.removeItem(at:url)}
+    private static func inspect(_ url:URL)throws->Int {
+        let file=try FileHandle(forReadingFrom:url)
+        defer {try? file.close()}
+        let length=try file.seekToEnd()
+        guard length>=30,length<=UInt64(UInt32.max) else{throw APKError.invalid}
+        let size=Int(length)
+        func read(_ pos:Int,_ count:Int)throws->Data {
+            guard pos>=0,count>=0,pos<=size-count else{throw APKError.invalid}
+            try file.seek(toOffset:UInt64(pos))
+            guard let data=try file.read(upToCount:count),data.count==count else{throw APKError.changed}
+            return data
+        }
+        func short(_ data:Data,_ i:Int)->Int {Int(data[i]) | (Int(data[i+1])<<8)}
+        guard try read(0,4)==Data([80,75,3,4]) else{throw APKError.invalid}
+        let tailSize=min(65557,size),tail=try read(size-tailSize,tailSize)
+        guard let end=tail.range(of:Data([80,75,5,6]),options:.backwards)?.lowerBound,
+              end+22<=tailSize,end+22+short(tail,end+20)==tailSize else{throw APKError.invalid}
+        let count=short(tail,end+10)
+        var cursor=Int(ADBWire.word(tail,end+16))
+        let limit=size-tailSize+end
+        guard cursor+Int(ADBWire.word(tail,end+12))==limit else{throw APKError.invalid}
+        var found=false
+        for _ in 0..<count {
+            let header=try read(cursor,46)
+            guard ADBWire.word(header,0)==0x02014b50 else{throw APKError.invalid}
+            let n=short(header,28)
+            if n==19,try read(cursor+46,n)==Data("AndroidManifest.xml".utf8){found=true}
+            cursor+=46+n+short(header,30)+short(header,32)
+            guard cursor<=limit else{throw APKError.invalid}
+        }
+        guard found,cursor==limit else{throw APKError.invalid}
+        return size
+    }
+    static func check(_ reply:String)throws {
+        let lines=reply.split(whereSeparator:{$0.isNewline}).map{$0.trimmingCharacters(in:.whitespaces)}
+        if lines.last=="Success" && !reply.contains("Failure"){return}
+        let errors=[
+            ("UPDATE_INCOMPATIBLE","Приложение уже установлено с другой подписью. Нужен APK от того же разработчика."),
+            ("VERSION_DOWNGRADE","На устройстве установлена более новая версия."),
+            ("INSUFFICIENT_STORAGE","На устройстве недостаточно места."),
+            ("NO_MATCHING_ABIS","APK не подходит для процессора устройства."),
+            ("OLDER_SDK","Для этого APK нужна более новая версия Android."),
+            ("USER_RESTRICTED","Устройство запретило установку. Проверьте разрешение установки по ADB."),
+            ("MISSING_SPLIT","Нужен полный APK, а не часть набора."),
+            ("PARSE_FAILED","Android не смог проверить APK или его подпись."),
+            ("Unknown option","Прошивка не поддерживает потоковую установку по ADB.")
+        ]
+        for (code,message) in errors where reply.contains(code){throw APKError.rejected(message)}
+        let detail=lines.first{$0.contains("INSTALL_") || $0.contains("Failure") || $0.contains("Error")}
+        throw APKError.rejected(String((detail ?? "Android не подтвердил установку. Проверьте экран устройства и список приложений.").prefix(220)))
+    }
+}

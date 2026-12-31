@@ -7,6 +7,7 @@ import BigInt
 // Never accept shell text or component names from shortcuts or widget URLs.
 final class StickADB {
     private let connection:NWConnection
+    private var sendLimit=4096
     private let account:String
     private let projectorMode:Bool
     private let useAppSwitch:Bool
@@ -100,9 +101,12 @@ final class StickADB {
             let response:(String,UInt32,UInt32,Data)
             do {response=try await receive()}
             catch {if step==2 {throw Self.denied};throw error}
-            let (command,kind,_,token)=response
+            let (command,kind,limit,token)=response
             if command=="STLS" {throw BeamError.message("Это порт беспроводной отладки с TLS. Нужен классический ADB по сети.")}
-            if command=="CNXN" {return}
+            if command=="CNXN" {
+                if limit>=4096 {sendLimit=min(Int(limit),65536)}
+                return
+            }
             guard command=="AUTH",kind==1,token.count==20 else{throw Self.invalid}
             let key=try identity()
             if step==0 {
@@ -114,9 +118,24 @@ final class StickADB {
         }
         throw Self.denied
     }
-    private func execute(_ service:String,input:Data=Data())async throws->String {
-        let timer=DispatchWorkItem{[connection] in connection.cancel()}
-        DispatchQueue.global().asyncAfter(deadline:.now()+40,execute:timer)
+    func install(_ apk:APKFile,progress:@escaping (Double)->Void)async throws {
+        // PackageManager consumes exactly size bytes from stdin, no device-side file or user-supplied shell syntax.
+        let result=try await execute("pm install -r -S "+String(apk.size),apk:apk,progress:progress)
+        try APKFile.check(result)
+    }
+    private func execute(_ service:String,input:Data=Data(),apk:APKFile?=nil,progress:((Double)->Void)?=nil)async throws->String {
+        let file=try apk.map{try FileHandle(forReadingFrom:$0.url)}
+        defer {try? file?.close()}
+        let total=apk?.size ?? input.count
+        var lastProgress=0
+        // Permit long transfers but bound idle time on a disconnected TV.
+        func watchdog(_ seconds:TimeInterval)->DispatchWorkItem {
+            let item=DispatchWorkItem{[connection] in connection.cancel()}
+            DispatchQueue.global().asyncAfter(deadline:.now()+seconds,execute:item)
+            return item
+        }
+        var timer=watchdog(40)
+        var renewed=DispatchTime.now()
         defer {timer.cancel();connection.cancel()}
         if let handshake {
             try await handshake.value
@@ -124,7 +143,7 @@ final class StickADB {
             connection.start(queue:DispatchQueue(label:"beam.adb"))
             try await authorize()
         }
-        let mode=input.isEmpty ? "shell:":"exec:"
+        let mode=total==0 ? "shell:":"exec:"
         var offset=0
         try await send("OPEN",1,0,Data((mode+service+"\0").utf8))
         var result=Data()
@@ -136,10 +155,24 @@ final class StickADB {
             switch command {
             case "OKAY":
                 remote=id
-                if offset<input.count {
-                    let end=min(input.count,offset+4096)
-                    try await send("WRTE",1,id,input.subdata(in:offset..<end))
-                    offset=end
+                if file != nil,offset==total || DispatchTime.now() > renewed + 15 {
+                    timer.cancel()
+                    timer=watchdog(offset==total ? 180:60)
+                    renewed = .now()
+                }
+                if file != nil,offset>lastProgress && (offset==total || offset-lastProgress>=max(total/200,65536)) {
+                    lastProgress=offset
+                    progress?(Double(offset)/Double(total))
+                }
+                if offset<total {
+                    let end=min(total,offset+(file==nil ? 4096:sendLimit))
+                    let chunk:Data
+                    if let file {
+                        guard let bytes=try file.read(upToCount:end-offset),!bytes.isEmpty else{throw APKError.changed}
+                        chunk=bytes
+                    } else {chunk=input.subdata(in:offset..<end)}
+                    try await send("WRTE",1,id,chunk)
+                    offset+=chunk.count
                 }
             case "WRTE":
                 guard remote==id,result.count+payload.count<=12_000_000 else{throw Self.invalid}
@@ -147,7 +180,12 @@ final class StickADB {
                 try await send("OKAY",1,id)
             case "CLSE":
                 try? await send("CLSE",1,id)
-                return String(decoding:result,as:UTF8.self)
+                let reply=String(decoding:result,as:UTF8.self)
+                if file != nil && offset<total {
+                    try APKFile.check(reply)
+                    throw APKError.changed
+                }
+                return reply
             default:throw Self.invalid
             }
         }

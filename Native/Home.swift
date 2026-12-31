@@ -57,7 +57,7 @@ import ItsytvCore
     private var commandQueue:Task<Void,Never>?
     var d:Device {house.selected}
     var room:Room {house.current}
-    var linkedProjector:Device? {room.projector(for:d)}
+    var settingsProjector:Device? {d.kind == .projector && consoleID==nil ? d:nil}
     var console:Device? {room.devices.first{$0.id==consoleID && $0.kind == .console && $0.receiver==d.id}}
     var visibleTiles:[Tile] {d.shown(tiles)}
     func toggleVisibility(_ tile:Tile){
@@ -78,10 +78,6 @@ import ItsytvCore
         return sorted.filter{Shortcut.validPackage($0.id) || $0.id.hasPrefix("https://")}.map{tile in
             live.contains(tile.id) ? tile:Tile(Shortcut.observed(tile.id).name,tile.id)
         }
-    }
-    func moveApp(_ id:String,up:Bool,rows:[Tile]){
-        guard let i=rows.firstIndex(where:{$0.id==id}),rows.indices.contains(up ? i-1:i+1) else{return}
-        reorder(IndexSet(integer:i),up ? i-1:i+2,rows:rows)
     }
     func reorder(_ offsets:IndexSet,_ position:Int,rows:[Tile]){
         guard !offsets.isEmpty,offsets.allSatisfy(rows.indices.contains),(0...rows.count).contains(position) else{return}
@@ -276,7 +272,9 @@ import ItsytvCore
             if cmd=="list"{self.loading=false}
             if let list {
                 self.apps=list
-                if self.d.projectorADB && self.d.adbIcons==true {self.projectorCovers()}
+                if self.d.projectorADB && list.contains(where:{$0.icon?.isEmpty != false}) {
+                    self.projectorCovers()
+                }
             }
             self.ready=list != nil || info=="Проектор · запрос отправлен"
             self.status=self.ready ? "Подключено":info
@@ -285,7 +283,7 @@ import ItsytvCore
         }
     }
     private func projectorCovers(){
-        guard d.projectorADB,d.adbIcons==true,let client=try? StickADB(d) else{return}
+        guard d.projectorADB,let client=try? StickADB(d) else{return}
         adb?.cancel();adb=client
         adbStatus="Загрузка иконок · подтвердите ADB на проекторе"
         Task {
@@ -293,7 +291,8 @@ import ItsytvCore
             do {
                 let result=try await client.catalog(icons:true)
                 guard adb===client else{return}
-                appImages=result.icons
+                let missing=Set(apps.filter{$0.icon?.isEmpty != false}.map(\.id))
+                appImages=result.icons.filter{missing.contains($0.key)}
                 artRevision=UUID().uuidString
                 adbStatus="Иконок с проектора — "+String(appImages.count)
             } catch {
@@ -335,7 +334,7 @@ import ItsytvCore
             if item.input==3 {
                 let ok=await ProjectorKey.send(245,host:p.host,hold:false)
                 guard switching==request,!ok else{return}
-                sourceNotice=p.projectorADB ? "HDMI 3 · "+projectorError : "HDMI 3 · "+info+". Подключите ADB проектора."
+                sourceNotice=p.projectorADB ? "HDMI 3 · "+projectorError : "HDMI 3 · "+info+". Откройте настройки проектора и подключите ADB."
             } else {sourceNotice="HDMI "+String(item.input)+" · "+info}
         }
     }
@@ -395,7 +394,7 @@ import ItsytvCore
             // Match the physical remote. Xiaomi handles held HOME separately from APP_SWITCH.
             let ok=await ProjectorKey.send(key=="home" ? 3:82,host:device.host,hold:true)
             guard epoch==token,!ok else{return}
-            sourceNotice=device.projectorADB ? projectorError:"MiLink не ответил. Подключите ADB проектора."
+            sourceNotice=device.projectorADB ? projectorError:"MiLink не ответил. Откройте настройки проектора и подключите ADB."
         }
     }
     func patchWall(){

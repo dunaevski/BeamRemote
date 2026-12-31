@@ -149,7 +149,10 @@ struct Console:View {
         }
         .sheet(item:$setup){p in ProjectorSetup(home:home,device:p)}
         .sheet(isPresented:$general){SettingsScreen(home:home)}
-        .sheet(isPresented:$settings){RemoteSettings(home:home)}
+        .sheet(isPresented:$settings){
+            if let console=home.console {DeviceEditor(home:home,value:console)}
+            else {RemoteSettings(home:home)}
+        }
         .sheet(isPresented:$home.showLibrary){Library(home:home)}
         .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
             if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
@@ -164,7 +167,7 @@ struct Console:View {
         HStack(alignment:.top){
             VStack(alignment:.leading,spacing:6){
                 Text(home.sourceNotice).font(.footnote).fixedSize(horizontal:false,vertical:true)
-                if let p=home.linkedProjector {
+                if let p=home.settingsProjector {
                     Button{setup=p}label:{Label("ADB проектора",systemImage:"network")}
                         .buttonStyle(.bordered).controlSize(.small)
                 }
@@ -208,17 +211,14 @@ struct Console:View {
                         Text(home.console?.name ?? home.d.name).font(.headline).lineLimit(1)
                         Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                     }
-                    if home.console != nil {
-                        Text("Настройки проектора").font(.caption).foregroundStyle(.secondary)
-                    } else if home.ready {
+                    if home.console==nil && home.ready {
                         Text(home.media ?? (home.current.isEmpty ? home.status:home.current))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
             if home.console != nil {
-                Button{if let p=home.linkedProjector {setup=p}}label:{Image(systemName:"network").frame(width:44,height:44)}
-                    .accessibilityLabel("ADB проектора")
+                Color.clear.frame(width:44,height:44).accessibilityHidden(true)
             } else if home.d.kind != .ya {
                 Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
                     .accessibilityLabel("Питание")
@@ -386,11 +386,13 @@ struct Console:View {
                         SourceIcon(kind:item.kind,returning:item.kind == .projector && active != item.id)
                             .scaleEffect(0.86).frame(height:29)
                         Text(item.shortTitle(returning:active != item.id))
-                            .font(item.kind == .projector ? .system(size:10,weight:.medium):.caption2.weight(.medium))
-                            .lineLimit(1).minimumScaleFactor(0.72).allowsTightening(true).padding(.horizontal,4)
+                            .font(item.kind == .projector ? .system(size:9,weight:.medium):.caption2.weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.7).allowsTightening(true)
+                            .frame(width:item.kind == .projector ? 44:nil)
+                            .padding(.horizontal,4)
                     }
                     .foregroundStyle(active==item.id ? Color.accentColor:Color.primary)
-                    .frame(minWidth:54,maxWidth:compact ? 68:.infinity,minHeight:52)
+                    .frame(minWidth:item.kind == .projector ? 68:54,maxWidth:compact ? 68:.infinity,minHeight:52)
                     .background{
                         if active==item.id {
                             selectedSurface.matchedGeometryEffect(id:"source",in:selection)
@@ -439,10 +441,10 @@ struct Console:View {
                 LazyHStack(spacing:12){
                     ForEach(home.visibleTiles){tile in
                         Button {home.launch(tile)} label:{
-                            AppArt(device:home.d,tile:tile,width:58)
+                            AppArt(device:home.d,tile:tile,width:46)
                         }.buttonStyle(.plain).accessibilityLabel(tile.name)
                         .contextMenu{
-                            Button{home.toggleVisibility(tile)}label:{Label("Скрыть с пульта",systemImage:"eye.slash")}
+                            Button{withAnimation{home.toggleVisibility(tile)}}label:{Label("Скрыть с пульта",systemImage:"eye.slash")}
                         }
                     }
                 }
@@ -455,9 +457,26 @@ private enum AppThumbnail {
     static func thumbnail(_ data:Data)->UIImage? {
         guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
         let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:768]
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:192]
         guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
-        return UIImage(cgImage:cg)
+        let w=cg.width,h=cg.height
+        guard let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
+            let pixels=ctx.data?.assumingMemoryBound(to:UInt8.self) else{return UIImage(cgImage:cg)}
+        let bounds=CGRect(x:0,y:0,width:w,height:h)
+        ctx.clear(bounds)
+        ctx.draw(cg,in:bounds)
+        // Android adaptive icons often include large transparent margins.
+        var left=w,right = -1,top=h,bottom = -1
+        for y in 0..<h {
+            for x in 0..<w where pixels[(y*w+x)*4+3]>12 {
+                left=min(left,x);right=max(right,x)
+                top=min(top,y);bottom=max(bottom,y)
+            }
+        }
+        guard right>=left,bottom>=top else{return nil}
+        let content=CGRect(x:left,y:top,width:right-left+1,height:bottom-top+1)
+        return UIImage(cgImage:cg.cropping(to:content) ?? cg)
     }
 }
 
@@ -465,7 +484,7 @@ struct AppArt:View {
     let device:Device
     let tile:Tile
     let width:CGFloat
-    init(device:Device,tile:Tile,width:CGFloat=44){
+    init(device:Device,tile:Tile,width:CGFloat=36){
         self.device=device;self.tile=tile;self.width=width
     }
     @ObservedObject private var imageSource=Home.shared
@@ -485,10 +504,18 @@ struct AppArt:View {
     var body:some View {
         Group {
             if let image {
-                Image(uiImage:image).resizable().scaledToFit()
+                ZStack {
+                    // Extend wide TV artwork to the corners without cropping its logo.
+                    if image.size.width > image.size.height*1.15 {
+                        Image(uiImage:image).resizable().scaledToFill()
+                            .frame(width:width,height:width).blur(radius:width*0.12,opaque:true)
+                    }
+                    Image(uiImage:image).resizable().scaledToFit()
+                }.frame(width:width,height:width)
+                    .clipShape(RoundedRectangle(cornerRadius:width*0.22,style:.continuous))
             } else {
                 Image(systemName:AppIconFetcher.builtInSymbols[tile.id] ?? Shortcut.observed(tile.id).symbol)
-                    .font(.title2).foregroundStyle(placeholderColor)
+                    .font(.system(size:width*0.6)).foregroundStyle(placeholderColor)
             }
         }.frame(width:width,height:width).contentShape(Rectangle())
         .task(id:imageID){
@@ -519,21 +546,8 @@ struct Library:View {
     @Environment(\.dismiss) private var dismiss
     @State private var query=""
     @State private var manual=""
-    private func moveButton(_ tile:Tile,_ rows:[Tile],up:Bool)->some View {
-        Button {
-            withAnimation {home.moveApp(tile.id,up:up,rows:rows)}
-        } label:{
-            Image(systemName:up ? "chevron.up":"chevron.down")
-                .font(.subheadline.weight(.semibold)).frame(width:40,height:44)
-                .contentShape(Rectangle())
-        }.buttonStyle(.borderless)
-        .disabled((up ? rows.first:rows.last)?.id==tile.id)
-        .accessibilityLabel(tile.name+(up ? " выше":" ниже"))
-    }
-    private func appRow(_ tile:Tile,_ rows:[Tile])->some View {
-        HStack(spacing:2){
-            moveButton(tile,rows,up:true)
-            moveButton(tile,rows,up:false)
+    private func appRow(_ tile:Tile)->some View {
+        HStack(spacing:6){
             Button {home.launch(tile);dismiss()} label:{
                 HStack{
                     AppArt(device:home.d,tile:tile)
@@ -541,16 +555,19 @@ struct Library:View {
                     Spacer()
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Button{home.toggleVisibility(tile)}label:{
+            Button{withAnimation{home.toggleVisibility(tile)}}label:{
                 Image(systemName:home.d.isHidden(tile.id) ? "eye.slash.fill":"eye.fill")
                     .font(.title3).foregroundStyle(home.d.isHidden(tile.id) ? Color.orange:Color.accentColor)
                     .frame(width:44,height:44)
             }.buttonStyle(.borderless)
             .accessibilityLabel(home.d.isHidden(tile.id) ? "Показать на пульте":"Скрыть с пульта")
-        }.contentShape(Rectangle())
+        }.contentShape(Rectangle()).environment(\.layoutDirection,.leftToRight)
     }
     var body:some View {
-        NavigationStack{
+        let matches=home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}
+        let rows=home.d.shown(matches)
+        let hidden=home.d.hiddenApps(matches)
+        return NavigationStack{
             List{
                 Section{
                     if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
@@ -563,14 +580,22 @@ struct Library:View {
                     if home.d.kind == .stick {
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
                     }
+                }.environment(\.layoutDirection,.leftToRight)
+                if !rows.isEmpty {
+                    Section {
+                        ForEach(rows){tile in appRow(tile)}
+                            .onMove{from,to in home.reorder(from,to,rows:rows)}
+                    } header:{Text("На пульте").frame(maxWidth:.infinity,alignment:.leading).environment(\.layoutDirection,.leftToRight)}
                 }
-                Section("Слева — порядок, справа — видимость"){
-                    let rows=home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}
-                    ForEach(rows){tile in
-                        appRow(tile,rows)
-                    }.onMove{from,to in home.reorder(from,to,rows:rows)}
+                if !hidden.isEmpty {
+                    Section {
+                        ForEach(hidden){tile in appRow(tile).moveDisabled(true)}
+                    } header:{Text("Скрыто").frame(maxWidth:.infinity,alignment:.leading).environment(\.layoutDirection,.leftToRight)}
                 }
             }
+            // Mirror only the list chrome to keep the system reorder grip on the left.
+            .environment(\.layoutDirection,.rightToLeft)
+            .environment(\.editMode,.constant(.active))
             .searchable(text:$query).navigationTitle("Приложения")
             .toolbar{
                 ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}

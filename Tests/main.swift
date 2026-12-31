@@ -93,6 +93,16 @@ precondition(moving.shown(moving.orderedApps(order)).map(\.id)==["three","two"])
 let savedOrder=try JSONDecoder().decode(Device.self,from:JSONEncoder().encode(moving))
 precondition(savedOrder.orderedApps(order.reversed()).map(\.id)==["three","two","one"])
 print("Ordering both directions, filtered rows, visibility and persistence OK")
+var separated=savedOrder
+let before=separated.orderedApps(order)
+precondition(separated.hiddenApps(before).map(\.id)==["one"])
+separated.applyOrder(["two","three"],to:before)
+let after=separated.orderedApps(order)
+precondition(separated.shown(after).map(\.id)==["two","three"])
+precondition(separated.hiddenApps(after).map(\.id)==["one"])
+separated.toggleVisibility("one")
+precondition(separated.hiddenApps(after).isEmpty && separated.shown(after).map(\.id)==["two","three","one"])
+print("Hidden section, visible-only moves and restoration OK")
 let sources=[Kind.apple,.stick,.console].map{Device($0,input:1,receiver:display.id)}
 let cinema=Room(name:"Cinema",devices:[display]+sources)
 for source in sources+[display] {precondition(cinema.projector(for:source)?.id==display.id)}

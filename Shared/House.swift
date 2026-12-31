@@ -37,7 +37,6 @@ struct Device:Identifiable,Codable,Hashable {
     var receiver:UUID?
     var service = ""
     var appleID = ""
-    var adbIcons:Bool?
     var adbPort:UInt16?
     var useAppSwitch:Bool?
     var preferProjectivyHDMI3:Bool?
@@ -51,6 +50,7 @@ struct Device:Identifiable,Codable,Hashable {
         hidden=ids
     }
     func shown(_ items:[Tile])->[Tile] {items.filter{!isHidden($0.id)}}
+    func hiddenApps(_ items:[Tile])->[Tile] {items.filter{isHidden($0.id)}}
     var appOrder:[String]?
     func orderedApps(_ catalog:[Tile])->[Tile] {
         var byID=[String:Tile]()

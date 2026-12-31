@@ -13,7 +13,7 @@ struct RemoteSettings:View {
     var body:some View {
         NavigationStack {
             List {
-                if let p=home.linkedProjector {
+                if let p=home.settingsProjector {
                     Section {
                         Button{projector=p}label:{
                             HStack{
@@ -260,6 +260,7 @@ struct DeviceEditor:View {
                         h.rooms[index].devices[i].input=0;h.rooms[index].devices[i].receiver=nil
                     }
                     guard h.valid else{error="Добавьте другое устройство или удалите комнату";return}
+                    if home.consoleID==value.id {home.consoleID=nil}
                     home.house=h;home.connect();dismiss()
                 }
             }
@@ -290,7 +291,14 @@ struct DeviceEditor:View {
                 try Vault.write(bytes,value.id.uuidString)
             } else if !value.usesADB && forget {Vault.remove(value.id.uuidString)}
         } catch {self.error=error.localizedDescription;return}
-        home.house=h;home.select(value.id);dismiss()
+        let previous=room.devices.first{$0.id==value.id}
+        home.house=h
+        if value.kind != .console {home.select(value.id)}
+        else if home.consoleID==value.id {
+            if previous?.input != value.input || previous?.receiver != value.receiver {home.input(value.id)}
+            else {home.snapshot(home.ready)}
+        }
+        dismiss()
     }
 }
 
@@ -405,7 +413,6 @@ struct ProjectorSetup:View {
     @State private var port:String
     @State private var useAppSwitch:Bool
     @State private var launcher:Bool
-    @State private var icons:Bool
     @State private var client:StickADB?
     @State private var message=""
 
@@ -415,7 +422,6 @@ struct ProjectorSetup:View {
         _port=State(initialValue:String(device.adbPort ?? 5555))
         _useAppSwitch=State(initialValue:device.useAppSwitch==true)
         _launcher=State(initialValue:device.preferProjectivyHDMI3==true)
-        _icons=State(initialValue:device.adbIcons==true)
     }
     private var saved:Device? {
         home.house.rooms.flatMap(\.devices).first{$0.id==device.id && $0.kind == .projector}
@@ -424,7 +430,7 @@ struct ProjectorSetup:View {
         guard var p=saved,validIP(host),let number=UInt16(port),number>0 else{return nil}
         if p.host != host {p.service=""}
         p.useAppSwitch=useAppSwitch
-        p.host=host;p.adbPort=number;p.preferProjectivyHDMI3=launcher;p.adbIcons=icons
+        p.host=host;p.adbPort=number;p.preferProjectivyHDMI3=launcher
         return p
     }
     private func reset(){
@@ -444,7 +450,7 @@ struct ProjectorSetup:View {
                 home.house.edit(device.id){current in
                     current.useAppSwitch=p.useAppSwitch
                     current.host=p.host;current.service=p.service;current.adbPort=p.adbPort
-                    current.preferProjectivyHDMI3=p.preferProjectivyHDMI3;current.adbIcons=p.adbIcons
+                    current.preferProjectivyHDMI3=p.preferProjectivyHDMI3
                 }
                 home.sourceNotice=""
                 if home.d.id==device.id {home.connect()}
@@ -467,7 +473,7 @@ struct ProjectorSetup:View {
                         TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
                     }
                 } header:{Text(device.name)} footer:{
-                    Text("Включите сетевую отладку на самом проекторе в доверенной сети. Нужен классический ADB, обычно на порту 5555. Порт MiReCo 6095 оставьте без изменений.")
+                    Text("Включите сетевую отладку на самом проекторе в доверенной сети. Нужен классический ADB, обычно на порту 5555. Порт MiReCo 6095 оставьте без изменений. Для недостающих значков Beam может временно запустить BeamCatalog без установки APK.")
                 }
                 Section{
                     Toggle("Команда недавних приложений",isOn:$useAppSwitch)
@@ -495,9 +501,6 @@ struct ProjectorSetup:View {
                     }
                     if client != nil {Button("Отменить подключение"){reset()}}
                 }
-                Section {
-                    Toggle("Иконки через ADB",isOn:$icons)
-                } footer:{Text("Для иконок Beam временно запускает BeamCatalog без установки APK.")}
                 if saved?.projectorADB==true {
                     Button("Отключить ADB в Beam",role:.destructive){
                         reset()
@@ -511,7 +514,6 @@ struct ProjectorSetup:View {
             .onChange(of:port){_,_ in reset()}
             .onChange(of:useAppSwitch){_,_ in reset()}
             .onChange(of:launcher){_,_ in reset()}
-            .onChange(of:icons){_,_ in reset()}
             .onDisappear{reset()}
             .navigationTitle("ADB проектора").navigationBarTitleDisplayMode(.inline)
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Закрыть"){dismiss()}}}

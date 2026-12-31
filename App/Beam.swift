@@ -109,7 +109,12 @@ struct Console:View {
                         if let console=home.console {
                             gameSession(console)
                         } else {
-                            if !home.ready {
+                            if !home.wakeStatus.isEmpty {
+                                HStack {
+                                    ProgressView()
+                                    Text(home.wakeStatus).font(.subheadline)
+                                }.frame(maxWidth:.infinity,minHeight:44)
+                            } else if !home.ready {
                                 Button { settings=true } label:{
                                     Label(home.status,systemImage:"network").font(.subheadline)
                                         .frame(maxWidth:.infinity,minHeight:44).background(surface,in:Capsule())
@@ -174,7 +179,7 @@ struct Console:View {
         .sheet(isPresented:$home.showLibrary){Library(home:home)}
         .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
             if home.cecAppleTV != nil {
-                Button("Включить через Apple TV (CEC)"){home.wakeProjector()}
+                Button("Включить через Apple TV (CEC)"){home.wakeProjector()}.disabled(!home.wakeStatus.isEmpty)
             }
             if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
             Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}

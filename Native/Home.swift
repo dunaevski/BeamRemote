@@ -74,6 +74,8 @@ import ItsytvCore
     }
     @Published var sourceNotice=""
     private var wakeAfterSwitch:UUID?
+    private var cecTask:Task<Void,Never>?
+    @Published private(set) var wakeStatus=""
     private var projectorClient:StickADB?
     private var projectorError=""
     private var projectorBusy=false
@@ -126,14 +128,16 @@ import ItsytvCore
     }
     func returnToProjector(_ p:Device){
         guard p.kind == .projector else{return}
-        closeInput()
-        guard validIP(p.host) else{select(p.id);return}
-        let token=epoch,request=UUID()
-        switching=request
+        // Select locally even if the projector is asleep. Only the physical
+        // exit from HDMI depends on the network.
+        select(p.id)
+        guard validIP(p.host) else{return}
+        let token=epoch,request=switching
         Xiaomi.shared.request(p.host,"home",false){info,_ in
-            guard token==self.epoch,self.switching==request else{return}
-            if info=="Проектор · запрос отправлен"{self.select(p.id)}
-            else{self.warning=info}
+            guard token==self.epoch,request==self.switching,self.d.id==p.id else{return}
+            if info != "Проектор · запрос отправлен" && self.ready {
+                self.sourceNotice="Пульт проектора выбран. Для выхода из HDMI нажмите «Домой»."
+            }
         }
     }
     func widgetShortcut(_ deviceID:UUID,_ id:String)->Tile? {
@@ -247,6 +251,7 @@ import ItsytvCore
         let id=d.id;house.edit(id,op)
     }
     func disconnect(){
+        cecTask?.cancel();cecTask=nil;wakeStatus=""
         closeInput();endHold();repeatPending=false
         sourceNotice="";wakeAfterSwitch=nil;switching=UUID()
         projectorClient?.cancel();projectorClient=nil
@@ -406,15 +411,61 @@ import ItsytvCore
         return sources.first{$0.kind == .apple && !$0.appleID.isEmpty}
     }
     func wakeProjector(){
-        guard let apple=cecAppleTV else{return}
-        // No projector power toggle: the projector may already be on.
-        select(apple.id)
-        wakeAfterSwitch=apple.id
+        guard let apple=cecAppleTV,cecTask==nil else{return}
+        let token=epoch
+        wakeStatus="Подключаюсь к Apple TV…"
+        // A CEC wake is not a request to select an HDMI input. Keep the
+        // projector selected, including in the widget and on next launch.
+        cecTask=Task {
+            defer {if token==epoch {wakeStatus="";cecTask=nil}}
+            guard await sendWake(to:apple),!Task.isCancelled,token==epoch else{return}
+            for _ in 0..<7 {
+                guard !Task.isCancelled,token==epoch,!ready else{return}
+                if !loading && validIP(d.host) {project("list")}
+                try? await Task.sleep(nanoseconds:5_000_000_000)
+            }
+            if !Task.isCancelled,token==epoch,!ready {status="Проектор пока не отвечает"}
+        }
+    }
+    private func sendWake(to apple:Device)async->Bool {
+        guard !Task.isCancelled else{return false}
+        let companion=AppleTVManager()
+        defer {companion.stopScanning();companion.disconnect()}
+        companion.startScanning()
+        var connecting=false
+        for _ in 0..<60 {
+            guard !Task.isCancelled else{return false}
+            if !connecting,let target=companion.discoveredDevices.first(where:{$0.id==apple.appleID}) {
+                connecting=true
+                companion.connect(to:target)
+            }
+            switch companion.connectionStatus {
+            case .connected:
+                companion.pressButton(.wake)
+                wakeStatus="Команда отправлена. Жду проектор…"
+                try? await Task.sleep(nanoseconds:750_000_000)
+                return true
+            case .pairing:
+                warning="Откройте пульт Apple TV и завершите сопряжение."
+                return false
+            case .localNetworkDenied:
+                warning="Разрешите Beam доступ к локальной сети."
+                return false
+            case .error(let error):
+                warning=error
+                return false
+            default:break
+            }
+            try? await Task.sleep(nanoseconds:200_000_000)
+        }
+        if !Task.isCancelled {warning="Не удалось подключиться к Apple TV."}
+        return false
     }
     @discardableResult func input(_ id:UUID)->Task<Void,Never>? {
         guard let r=house.rooms.first(where:{$0.devices.contains{$0.id==id}}),
               let item=r.devices.first(where:{$0.id==id && $0.input>0}),
               let p=r.devices.first(where:{$0.id==item.receiver && $0.kind == .projector}) else{return nil}
+        cecTask?.cancel()
         // Select the remote immediately. Projector HTTP and Companion are independent.
         closeInput()
         let remoteID=item.kind == .console ? p.id:item.id

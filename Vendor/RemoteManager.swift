@@ -16,7 +16,7 @@ public class RemoteManager {
     private var connection: NWConnection?
     private let tlsManager: TLSManager
     
-    private var data = Data()
+    private var frames = RemoteFrames()
     private var secondConfigurationResponse = SecondConfigurationResponse()
     
     public var stateChanged: ((RemoteState)->())?
@@ -85,6 +85,7 @@ public class RemoteManager {
         
         connection?.stateUpdateHandler = handleConnectionState
         logger?.infoLog(logPrefix + "connecting " + host + ":6466")
+        frames = RemoteFrames()
         secondConfigurationResponse = SecondConfigurationResponse()
         connection?.start(queue: remoteQueue)
     }
@@ -97,7 +98,8 @@ public class RemoteManager {
     }
     
     public func send(_ request: RequestDataProtocol) {
-        send(Data(Encoder.encodeVarint(UInt(request.data.count))), request.data)
+        let body=request.data
+        send(Data(Encoder.encodeVarint(UInt(body.count))) + body)
     }
     
     public func send(_ data: Data, _ nextData: Data? = nil) {
@@ -156,104 +158,39 @@ public class RemoteManager {
                 return
             }
             
-            guard let data = data, !data.isEmpty, isComplete == false else {
-                self.logger?.infoLog(self.logPrefix + "Empty or completion data received")
-                self.receive()
-                return
+            if let data {
+                for frame in self.frames.append(data) {self.handleData(frame)}
             }
-            
-            self.data.append(data)
-            self.handleData()
+            if isComplete {self.remoteState = .idle;self.disconnect();return}
+            self.receive()
         }
     }
-    
-    private func handleData() {
-        logger?.debugLog(logPrefix + "handle: \(Array(data))")
-        if handlePing() {
-            receive()
+
+    private func handleData(_ data:Data) {
+        if let ping=CommandNetwork.Ping(data) {
+            send(CommandNetwork.Pong(ping.val1).data)
             return
         }
-        
         switch remoteState {
         case .connected:
             guard let configMessage = CommandNetwork.AndroidTVConfigurationMessage(data) else {
                 logger?.debugLog(logPrefix + "it's not configuration message")
-                receive()
                 return
             }
             
-            data.removeAll()
             remoteState = .fisrtConfigMessageReceived(configMessage.deviceInfo)
-            
-            secondConfigurationResponse.modelName = configMessage.deviceInfo.model
-            
-            logger?.debugLog(logPrefix + "Sending first configuration request")
             send(CommandNetwork.FirstConfigurationRequest(deviceInfo: deviceInfo))
             remoteState = .firstConfigSent
-            receive()
-            
         case .firstConfigSent:
-            guard CommandNetwork.FirstConfigurationResponse(data: data).isSuccess else {
-                logger?.debugLog(logPrefix + "it's not first configuration response")
-                receive()
-                return
-            }
-            
-            logger?.debugLog(logPrefix + "first configuration response was received")
-            data.removeAll()
-            logger?.debugLog(logPrefix + "Sending second configuration request")
+            guard CommandNetwork.FirstConfigurationResponse(data:data).isSuccess else{return}
             send(CommandNetwork.SecondConfigurationRequest())
             remoteState = .secondConfigSent
-            receive()
-            
         case .secondConfigSent:
-            guard secondConfigurationResponse.parse(data) else {
-                logger?.debugLog(logPrefix + "it's not second configuration response")
-                receive()
-                return
+            if secondConfigurationResponse.parse(data) {
+                remoteState = .paired(runningApp:secondConfigurationResponse.runAppName)
             }
-            
-            if secondConfigurationResponse.currentAppPart {
-                logger?.debugLog(logPrefix + "second configuration response CURRENT APP - OK")
-            }
-            
-            if secondConfigurationResponse.powerPart {
-                logger?.debugLog(logPrefix + "second configuration response POWER - OK")
-            }
-            
-            if secondConfigurationResponse.volumeLevelPart {
-                logger?.debugLog(logPrefix + "second configuration response VOLUME LEVEL - OK")
-            }
-            
-            data.removeAll()
-            guard secondConfigurationResponse.readyFullResponse else {
-                receive()
-                return
-            }
-            
-            remoteState = .paired(runningApp: secondConfigurationResponse.runAppName)
-            receive()
-        default:
-            logger?.debugLog(logPrefix + "unrecognized data")
-            if VolumeLevel(data) != nil {
-                data.removeAll()
-            }
-            receive()
-            return
+        default:break
         }
-    }
-    
-    private func handlePing() -> Bool {
-        guard let ping = CommandNetwork.Ping.extract(from: data) else {
-            return false
-        }
-        
-        logger?.debugLog(logPrefix + "ping has bin handled")
-        data.removeAll()
-        let pong = CommandNetwork.Pong(ping.val1)
-        logger?.debugLog(logPrefix + "sending pong")
-        send(pong.data)
-        return true
     }
 }
 

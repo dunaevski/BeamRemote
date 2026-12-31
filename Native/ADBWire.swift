@@ -65,7 +65,24 @@ enum ProjectorCommand {
         switch self {
         case .home:return "input keyevent 3 && echo BEAM_DONE"
         case .assistant:return "am start -W -a android.intent.action.VOICE_ASSIST 2>&1 | grep -q '^Status: ok' && echo BEAM_DONE || (input keyevent 231 && echo BEAM_DONE)"
-        case .playback:return "input keyevent 85 && echo BEAM_DONE"
+        case .playback:
+            // Use an explicit action for an active YouTube session. Retrying
+            // the same action cannot undo a delayed pause like a second toggle.
+            return """
+            state() {
+              dumpsys media_session | grep -m 1 'state=PlaybackState' | sed 's/.*{state=//;s/[^0-9].*//'
+            }
+            case "$(state)" in
+              3) action=pause; key=127; before=3 ;;
+              2) action=play; key=126; before=2 ;;
+              *) media dispatch play-pause 2>/dev/null || input keyevent 85
+                 [ $? = 0 ] && echo BEAM_DONE; exit ;;
+            esac
+            media dispatch "$action" >/dev/null 2>&1 || { input keyevent "$key" && echo BEAM_DONE; exit; }
+            sleep 0.4
+            if [ "$(state)" = "$before" ]; then input keyevent "$key" || exit 1; fi
+            echo BEAM_DONE
+            """
         case .appSwitch:return "input keyevent 187 && echo BEAM_DONE"
         case .recent,.quickMenu:
             // Match a remote's input source. Older Android builds only accept the plain form.
@@ -84,10 +101,17 @@ enum ProjectorCommand {
             let first=preferProjectivy ? launcher:xiaomi
             let second=preferProjectivy ? xiaomi:launcher
             return """
-            if \(first) 2>&1 | grep -q '^Status: ok'; then
+            external() {
+              sleep 1
+              dumpsys window | grep 'mCurrentFocus=' | grep -q 'com.xiaomi.mitv.tvplayer/.*ExternalSourceActivity'
+            }
+            result=$(\(first) 2>&1)
+            if echo "$result" | grep -q '^Status: ok' && ! echo "$result" | grep -qi 'task has been brought' && external; then
               echo BEAM_DONE
-            elif \(second) 2>&1 | grep -q '^Status: ok'; then
+            elif \(second) 2>&1 | grep -q '^Status: ok' && external; then
               echo BEAM_DONE
+            else
+              input keyevent 245 && external && echo BEAM_DONE
             fi
             """
         }
@@ -99,6 +123,17 @@ enum ProjectorCommand {
 }
 
 // Remote v2 uses the current IME and field counters, not a local sequence number.
+struct StickKeyboardGate {
+    private var until=Date.distantPast
+    mutating func command(_ key:String,at now:Date=Date()) {
+        until=key=="enter" ? now.addingTimeInterval(2):.distantPast
+    }
+    mutating func consume(at now:Date=Date())->Bool {
+        defer {until = .distantPast}
+        return now<until
+    }
+}
+
 struct StickIME {
     private(set) var showCount=0
     private(set) var voiceStart:Int?

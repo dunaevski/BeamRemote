@@ -52,28 +52,46 @@ struct BeamAction:AppIntent {
                 guard home.d.id==destination else{return .result()}
                 home.assistant()
             } else {home.openPanel(.keyboard)}
-        } else if target=="none",["volumeup","volumedown","play"].contains(action) {
-            let device=home.d
-            if !home.ready {home.connect()}
-            for _ in 0..<24 {
-                if home.ready || device.kind == .projector {break}
-                try await Task.sleep(nanoseconds:250_000_000)
-            }
-            guard home.d.id==device.id else{return .result()}
-            home.press(action)
-        } else if let roomID=UUID(uuidString:room),let r=home.house.rooms.first(where:{$0.id==roomID}),let device=r.active,device.id.uuidString==target {
-            if home.d.id != device.id || !home.ready {home.select(device.id)}
-            if action=="source",let id=UUID(uuidString:value),home.sources.contains(where:{$0.id==id}){home.input(id)}
-            else if action != "open" {
-                for _ in 0..<24 {
-                    if home.ready || device.kind == .projector {break}
-                    try await Task.sleep(nanoseconds:250_000_000)
-                }
-                guard home.d.id==device.id else{return .result()}
-                if action=="launch",let tile=home.widgetShortcut(device.id,value) {home.launch(tile)}
-                else if ["volumeup","volumedown","play","home"].contains(action){home.press(action)}
-            }
+        } else if action=="open",let r=home.house.rooms.first(where:{$0.id.uuidString==room}),
+                  let device=r.active,home.d.id != device.id {
+            home.select(device.id)
         }
+        #endif
+        return .result()
+    }
+}
+
+// These commands require the app's paired transports and private keychain,
+// including when the widget has no shared container after re-signing.
+struct BeamRemoteAction:LiveActivityIntent {
+    static var title:LocalizedStringResource="Команда пульта Beam"
+    static var openAppWhenRun:Bool=false
+    static var isDiscoverable:Bool=false
+    #if compiler(>=6.4)
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets:IntentExecutionTargets { .main }
+    #endif
+    @Parameter(title:"Комната") var room:String
+    @Parameter(title:"Устройство") var target:String
+    @Parameter(title:"Действие") var action:String
+    @Parameter(title:"Значение") var value:String
+    init(){}
+    init(_ s:Snapshot,_ action:String,_ value:String="none"){
+        room=s.id.uuidString;target=s.target?.uuidString ?? "none";self.action=action;self.value=value
+    }
+    @MainActor func perform()async throws->some IntentResult {
+        #if !WIDGET
+        let home=Home.shared
+        let device:Device
+        if target=="none" {
+            guard ["volumeup","volumedown","play","home"].contains(action) else{return .result()}
+            device=home.d
+        } else {
+            guard let r=home.house.rooms.first(where:{$0.id.uuidString==room}),
+                  let active=r.active,active.id.uuidString==target else{return .result()}
+            device=active
+        }
+        try await home.widgetCommand(device,action,value)
         #endif
         return .result()
     }

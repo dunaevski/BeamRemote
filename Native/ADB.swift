@@ -6,6 +6,10 @@ import BigInt
 // Classic adbd TCP, one authorized stick and one shell stream per connection.
 // Never accept shell text or component names from shortcuts or widget URLs.
 final class StickADB {
+    struct Timeout:LocalizedError {
+        let stage:String
+        var errorDescription:String? {"Тайм-аут ADB · \(stage). Проверьте подключение и активное поле."}
+    }
     private let connection:NWConnection
     private var sendLimit=4096
     private let account:String
@@ -197,7 +201,7 @@ final class StickADB {
             }
         } catch {
             if let deadline,DispatchTime.now() >= deadline {
-                throw BeamError.message("Тайм-аут ADB · \(stage). Проверьте подключение и активное поле.")
+                throw Timeout(stage:stage)
             }
             throw error
         }
@@ -212,7 +216,7 @@ final class StickADB {
     func projector(_ command:ProjectorCommand)async throws {
         guard projectorMode else{throw Self.invalid}
         let action:ProjectorCommand = command == .recent && useAppSwitch ? .appSwitch:command
-        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .home ? 4:nil)
+        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .hdmi3 ? 9:([.home,.playback].contains(command) ? 4:nil))
         guard ProjectorCommand.accepted(reply) else{
             throw BeamError.message("Проектор отклонил команду ADB")
         }

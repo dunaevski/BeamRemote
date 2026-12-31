@@ -181,7 +181,7 @@ final class Stick {
                 case .error:
                     self.ready = false
                     update("Проверь IP и сопряжение в настройках")
-                case .idle: self.ready = false
+                case .idle: self.ready = false;update("Стик отключился")
                 default: break
                 }
             }
@@ -228,26 +228,12 @@ final class Stick {
 final class TVUpdates {
     var onIME:((StickIME)->Void)?
     private var ime=StickIME()
-    private var buffer = [UInt8]()
+    private var frames=RemoteFrames()
     func append(_ bytes:Data, report:(String?,Int?,Int?)->Void) {
-        buffer.append(contentsOf:bytes)
-        while !buffer.isEmpty {
-            var length = 0, count = 0
-            for b in buffer.prefix(4) {
-                length |= Int(b & 127) << (count*7)
-                count += 1
-                if b < 128 { break }
-            }
-            if buffer[count-1] >= 128 {
-                if count == 4 { buffer.removeAll() }
-                return
-            }
-            guard length <= 65536 else { buffer.removeAll(); return }
-            let end = count + length
-            guard buffer.count >= end else { return }
-            let frame = Array(buffer.prefix(end))
-            buffer.removeFirst(end)
-            guard length >= 2 else { continue }
+        for packet in frames.append(bytes) {
+            let frame=Array(packet)
+            let count=frame.prefix(while:{$0>=128}).count+1
+            guard frame.count>=count+2 else{continue}
             ime.receive(frame.dropFirst(count))
             onIME?(ime)
             if let name=RemotePackage.decode(frame.dropFirst(count)) {

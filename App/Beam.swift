@@ -173,6 +173,9 @@ struct Console:View {
         }
         .sheet(isPresented:$home.showLibrary){Library(home:home)}
         .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
+            if home.cecAppleTV != nil {
+                Button("Включить через Apple TV (CEC)"){home.wakeProjector()}
+            }
             if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
             Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}
             Button("Отмена",role:.cancel){}

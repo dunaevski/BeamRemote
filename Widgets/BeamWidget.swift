@@ -30,7 +30,13 @@ struct Dashboard:View {
                 VStack(alignment:.leading){Label(s.name,systemImage:"av.remote.fill");Text(s.media ?? s.device).font(.caption).privacySensitive()}
             } else {
                 VStack(alignment:.leading,spacing:6){
-                    Text(s.device).font(.headline).lineLimit(1)
+                    HStack {
+                        Text(s.device).font(.headline).lineLimit(1)
+                        Spacer(minLength:2)
+                        Button(intent:BeamAction(s,"open")){
+                            Image(systemName:"arrow.up.forward.app").frame(width:28,height:28)
+                        }.buttonStyle(.plain).accessibilityLabel("Открыть Beam")
+                    }
                     if let date=s.updated {
                         Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
                             .font(.subheadline).lineLimit(1).privacySensitive()
@@ -41,34 +47,33 @@ struct Dashboard:View {
                     } else {Text("Через Beam").font(.caption).foregroundStyle(.secondary)}
                     if s.target != nil || Snapshot.rooms.isEmpty {
                         HStack(spacing:4){
-                            if family != .systemSmall && (s.canPlay || s.target==nil) {quick("keyboard","keyboard","Клавиатура")}
+                            if family != .systemSmall && (s.canPlay || s.target==nil) {quick("home","house.fill","Домой")}
                             quick("volumedown","minus","Тише")
                             if s.canPlay || s.target==nil {
                                 quick("play",s.playing.map{$0 ? "pause.fill":"play.fill"} ?? "playpause.fill","Пауза или воспроизведение")
                             } else {quick("home","house.fill","Домой")}
                             quick("volumeup","plus","Громче")
-                            if family != .systemSmall {quick("voice","mic.fill","Голосовая команда")}
                         }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                         if family == .systemLarge && s.target != nil {
                             if !s.sources.isEmpty {
                                 HStack{
-                                    ForEach(s.sources){t in Button(intent:BeamAction(s,"source",t.id)){Text(t.name).font(.caption).lineLimit(2)}}
+                                    ForEach(s.sources){t in Button(intent:BeamRemoteAction(s,"source",t.id)){Text(t.name).font(.caption).lineLimit(2)}}
                                 }
                             }
                             if (s.shortcuts ?? []).isEmpty { Text("Откройте список приложений в Beam").font(.footnote) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]){
                                 ForEach((s.shortcuts ?? []).prefix(4)){t in
-                                    Button(intent:BeamAction(s,"launch",t.id)){Text(t.name).font(.caption).lineLimit(1).frame(maxWidth:.infinity)}
+                                    Button(intent:BeamRemoteAction(s,"launch",t.id)){Text(t.name).font(.caption).lineLimit(1).frame(maxWidth:.infinity)}
                                 }
                             }
                         }
                     } else {Text("Выберите комнату").font(.caption).foregroundStyle(.secondary)}
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
-        }.widgetURL(s.url()).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
+        }.widgetURL(family == .accessoryCircular || family == .accessoryRectangular ? s.url():nil).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
     }
     func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
-        Button(intent:BeamAction(s,cmd)){Image(systemName:icon).frame(maxWidth:.infinity,minHeight:28)}.accessibilityLabel(label)
+        Button(intent:BeamRemoteAction(s,cmd)){Image(systemName:icon).frame(maxWidth:.infinity,minHeight:28)}.accessibilityLabel(label)
     }
 }
 struct RemoteWidget:Widget {
@@ -92,7 +97,7 @@ struct RemoteControl:ControlWidget {
 struct PlaybackControl:ControlWidget {
     var body:some ControlWidgetConfiguration {
         StaticControlConfiguration(kind:"BeamPlayback"){
-            ControlWidgetButton(action:BeamAction(.empty,"play")){
+            ControlWidgetButton(action:BeamRemoteAction(.empty,"play")){
                 Label("Пауза или воспроизведение",systemImage:"playpause.fill")
             }
         }.displayName("Воспроизведение Beam")

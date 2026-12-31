@@ -66,7 +66,7 @@ struct SettingsScreen:View {
                 Section {
                     LabeledContent("Данные виджета",value:Snapshot.shared==nil ? "Нет доступа":"Доступны")
                 } header:{Text("Виджеты")} footer:{
-                    Text(Snapshot.shared==nil ? "Команды открывают последний пульт. Для названий и комнат в GBox сохраните расширение и общую App Group в обоих профилях.":"Beam сохраняет состояние при подключении. Виджет показывает давность данных и открывает Beam для выполнения команд.")
+                    Text(Snapshot.shared==nil ? "Фоновые команды управляют последним устройством. Для названий и комнат в GBox сохраните расширение и общую App Group в обоих профилях.":"Beam сохраняет состояние при подключении. Для открытия Beam нажмите стрелку в углу виджета. Команды пульта выполняются в фоне.")
                 }
                 Section("О приложении"){
                     LabeledContent("Версия",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")

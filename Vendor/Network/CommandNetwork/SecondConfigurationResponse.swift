@@ -7,105 +7,40 @@
 
 import Foundation
 
-struct SecondConfigurationResponse {
-    private(set) var powerPart = false
-    private(set) var currentAppPart = false
-    private(set) var volumeLevelPart = false
-    
-    private(set) var runAppName: String?
-    
-    var modelName: String = ""
-    var readyFullResponse: Bool {
-        return powerPart && currentAppPart && volumeLevelPart
+// TCP can split an IME update or coalesce it with RemoteStart and a ping.
+struct RemoteFrames {
+    private var bytes=[UInt8]()
+    mutating func append(_ chunk:Data)->[Data] {
+        bytes.append(contentsOf:chunk)
+        var frames=[Data]()
+        while !bytes.isEmpty {
+            var size=0,prefix=0
+            for b in bytes.prefix(4) {
+                size |= Int(b & 127) << (prefix*7)
+                prefix+=1
+                if b<128 {break}
+            }
+            if bytes[prefix-1]>=128 {
+                if prefix==4 {bytes.removeAll()}
+                break
+            }
+            if size>65536 {bytes.removeAll();break}
+            guard bytes.count>=prefix+size else{break}
+            if size>0 {frames.append(Data(bytes.prefix(prefix+size)))}
+            bytes.removeFirst(prefix+size)
+        }
+        return frames
     }
+}
 
-    mutating func parse(_ data: Data) -> Bool {
-        let dataArray = Array(data)
-        return parse(dataArray)
-    }
-    
-    // The data arrives in portions in arbitrary order, and we attempt to parse parts related to the current state of power,
-    // the currently running application, and the volume level
-    mutating func parse(_ data: [UInt8]) -> Bool {
-        var result: Bool = false
-        
-        if !powerPart {
-            powerPart = parsePowerPart(data)
-            result = powerPart
-        }
-        
-        if !currentAppPart {
-            runAppName = parseCurrentApp(data)
-            currentAppPart = runAppName != nil
-            result = result || currentAppPart
-        }
-        
-        if !volumeLevelPart {
-            volumeLevelPart = VolumeLevel(data) != nil
-            result = result || volumeLevelPart
-        }
-        
-        return result
-    }
-    
-    // incoming data format: [5, 194, 2, 2, 8, <unknown|0/1>]
-    private func parsePowerPart(_ data: [UInt8]) -> Bool {
-        let pattern: [UInt8] = [194, 2, 2, 8]
-        
-        guard data.count >= pattern.count else {
-            return false
-        }
-        
-        guard let index = data.firstIndex(of: 194) else {
-            return false
-        }
-        
-        let powerPartLength = index + pattern.count
-        guard powerPartLength <= data.count else {
-            return false
-        }
-        
-        if Array(data[index..<powerPartLength]) == pattern {
-            return true
-        }
-        
-        return false
-    }
-    
-    // incoming data format: [data_length, 162, 1, sub_length, 10, sub_length, 98, runing_app_name_length, runing_app_name_string]
-    // For example: [16, 162, 1, 13, 10, 11, 98, 9, 99, 111, 109, 46, 118, 107, 46, 116, 118]
-    private func parseCurrentApp(_ data: [UInt8]) -> String? {
-        guard let index = data.firstIndex(of: 162), index > 0 else {
-            return nil
-        }
-        
-        let length = Int(data[index - 1])
-        if length < 7 {
-            return nil
-        }
-        
-        if data.count < index + length {
-            return nil
-        }
-        
-        guard data.indices.contains(index + 1), data[index + 1] == 1,
-              data.indices.contains(index + 3), data[index + 3] == 10 else {
-            return nil
-        }
-        
-        guard var index = data.firstIndex(of: 98), data.indices.contains(index + 1) else {
-            return nil
-        }
-        
-        index += 1
-        let appNameLength = Int(data[index])
-        if data.count <= index + appNameLength {
-            return nil
-        }
-        
-        index += 1
-        let appNameArray = data[index..<index + appNameLength]
-        return String(data: Data(appNameArray), encoding: .utf8)
+struct SecondConfigurationResponse {
+    private(set) var runAppName:String?
+    // Field 40, including an empty protobuf when started=false (standby).
+    // Package and volume are optional state updates, never handshake requirements.
+    mutating func parse(_ frame:Data)->Bool {
+        let payload=Array(frame.drop(while:{$0>=128}).dropFirst())[...]
+        if let name=RemotePackage.decode(payload) {runAppName=name}
+        return RemotePackage.bytes(40,in:payload) != nil
     }
 }
 
@@ -122,7 +57,7 @@ enum RemotePackage {
         guard (1...255).contains(message.count) else{return nil}
         return String(bytes:message,encoding:.utf8)
     }
-    private static func bytes(_ field:Int,in message:ArraySlice<UInt8>)->ArraySlice<UInt8>? {
+    fileprivate static func bytes(_ field:Int,in message:ArraySlice<UInt8>)->ArraySlice<UInt8>? {
         var rest=message
         func number()->Int? {
             var n=0

@@ -126,8 +126,8 @@ precondition(ProjectorCommand.appSwitch.script(preferProjectivy:false).contains(
 precondition(ProjectorCommand.quickMenu.script(preferProjectivy:false).contains("input dpad keyevent --longpress 82 "))
 precondition(ProjectorCommand.recent.script(preferProjectivy:false).contains("--longpress 3 "))
 precondition(ProjectorCommand.quickMenu.script(preferProjectivy:false).contains("--longpress 82 "))
-precondition(ProjectorCommand.hdmi3.script(preferProjectivy:false).hasPrefix("if am start -W -n com.xiaomi.mitv.tvplayer/.ExternalSourceActivity --ei input 25"))
-precondition(ProjectorCommand.hdmi3.script(preferProjectivy:true).hasPrefix("if am start -W -n com.spocky.projengmenu/"))
+precondition(ProjectorCommand.hdmi3.script(preferProjectivy:false).contains("result=$(am start -W -n com.xiaomi.mitv.tvplayer/.ExternalSourceActivity --ei input 25"))
+precondition(ProjectorCommand.hdmi3.script(preferProjectivy:true).contains("result=$(am start -W -n com.spocky.projengmenu/"))
 precondition(ProjectorCommand.accepted("BEAM_DONE\r\n"))
 precondition(!ProjectorCommand.accepted("Error: not found\nBEAM_DONE"))
 precondition(!ProjectorCommand.accepted("failed"))
@@ -274,3 +274,55 @@ let clipboardMock="app_process(){ echo BEAM_CLIP_READY; }\n"
 let clipboardScript=cyrillic.pasteScript(size:3).replacingOccurrences(of:"/data/local/tmp/",with:NSTemporaryDirectory()+"/")
 precondition(shellReply(clipboardMock+clipboardScript,Data([0,1,2])+cyrillic.bytes)=="BEAM_CLIP_READY\n")
 print("SDK 23 direct input, clipboard-only outcome and SmartTube search routing OK")
+
+var stream=RemoteFrames()
+let imeUpdate=Data([7,0xb2,1,4,18,2,8,11])
+let startFrame=Data([5,194,2,2,8,1])
+let pingFrame=Data([4,66,2,8,7])
+var handshake=SecondConfigurationResponse()
+precondition(stream.append(imeUpdate.prefix(4)).isEmpty)
+let packets=stream.append(imeUpdate.suffix(4)+pingFrame+startFrame.prefix(2))
+precondition(packets==[imeUpdate,pingFrame])
+for part in packets {precondition(!handshake.parse(part))}
+precondition(stream.append(startFrame.suffix(4))==[startFrame])
+precondition(handshake.parse(startFrame))
+precondition(handshake.parse(Data([3,194,2,0])))
+let largePacket=Data([128,1])+Data(repeating:1,count:128)
+precondition(stream.append(largePacket+startFrame)==[largePacket,startFrame])
+var gate=StickKeyboardGate()
+let stamp=Date()
+precondition(!gate.consume(at:stamp))
+gate.command("enter",at:stamp)
+precondition(gate.consume(at:stamp) && !gate.consume(at:stamp))
+gate.command("enter",at:stamp)
+gate.command("back",at:stamp)
+precondition(!gate.consume(at:stamp))
+gate.command("enter",at:stamp)
+precondition(!gate.consume(at:stamp.addingTimeInterval(3)))
+print("Coalesced IME, split RemoteStart, standby and keyboard dismissal checks OK")
+
+let mediaScript=ProjectorCommand.playback.script(preferProjectivy:false)
+func mediaTest(_ state:Int)->String {
+    let mock="""
+    sleep(){ :; }
+    media(){ return 0; }
+    dumpsys(){ echo "state=PlaybackState {state=\(state), position=0}"; }
+    input(){ echo "key $2"; }
+
+    """
+    return shellReply(mock+mediaScript,Data())
+}
+precondition(mediaTest(3)=="key 127\nBEAM_DONE\n")
+precondition(mediaTest(2)=="key 126\nBEAM_DONE\n")
+let hdmiScript=ProjectorCommand.hdmi3.script(preferProjectivy:false)
+let hdmiMocks="""
+sleep(){ :; }
+am(){ echo 'Status: ok'; }
+input(){ echo "key $2"; }
+dumpsys(){ echo 'mCurrentFocus=Window{u0 org.smarttube.stable/.BrowseActivity}'; }
+
+"""
+precondition(!ProjectorCommand.accepted(shellReply(hdmiMocks+hdmiScript,Data())))
+let externalMocks=hdmiMocks.replacingOccurrences(of:"org.smarttube.stable/.BrowseActivity",with:"com.xiaomi.mitv.tvplayer/.ExternalSourceActivity")
+precondition(shellReply(externalMocks+hdmiScript,Data())=="BEAM_DONE\n")
+print("Projector pause/resume and HDMI focus checks OK")

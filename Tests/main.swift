@@ -357,6 +357,17 @@ precondition(!longSearch.input.isEmpty && longSearch.service.utf8.count<1018)
 precondition(shellReply(smartMocks+longSearch.service,longSearch.input)=="BEAM_SMARTTUBE_OPEN\n")
 let suspicious=TVSearchRequest("a' & $(id)")!
 precondition(!suspicious.smartTubeCommand.service.contains(suspicious.query))
+let googleMocks=smartMocks.replacingOccurrences(of:"org.smarttube.stable/.SearchTagsActivity",with:"com.google.android.katniss/.search.SearchActivity")
+let google=TVSearchRequest("Привет мир")!.googleCommand
+precondition(google.input.isEmpty && google.service.utf8.count<1018)
+precondition(!google.service.contains("smarttube") && google.service.contains("--es query \"$q\""))
+precondition(shellReply(googleMocks+google.service,google.input)=="BEAM_GOOGLE_OPEN\n")
+precondition(shellReply(smartMocks+google.service,google.input)=="BEAM_NO_SEARCH\n")
+precondition(shellReply(googleMocks.replacingOccurrences(of:"Status: ok",with:"Error")+google.service,google.input)=="BEAM_LAUNCH_ERROR\n")
+let literal=suspicious.googleCommand
+precondition(!literal.service.contains(suspicious.query) && literal.input==Data((suspicious.query+"\n").utf8))
+precondition(shellReply(googleMocks+literal.service,literal.input)=="BEAM_GOOGLE_OPEN\n")
+print("Projector Google Search launch, focus and literal query OK")
 let browse=smartMocks.replacingOccurrences(of:"SearchTagsActivity",with:"BrowseActivity")
 precondition(shellReply(browse+ordinary.service,ordinary.input)=="BEAM_NO_SEARCH\n")
 let pauseMock="input(){ [ \"$1\" = dpad ] && [ \"$3\" = 85 ]; }\n"

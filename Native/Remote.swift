@@ -24,6 +24,18 @@ final class Xiaomi: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                     newRequest request:URLRequest, completionHandler:@escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+    private lazy var monitor:URLSession = {
+        let config=URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource=2
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration:config,delegate:self,delegateQueue:nil)
+    }()
+    @MainActor func responds(_ host:String)async->Bool {
+        guard validIP(host),let url=URL(string:"http://\(host):6095/controller?action=getvolume") else{return false}
+        // Any HTTP status proves the projector is reachable, including 404.
+        do {let (_,response)=try await monitor.data(from:url);return response is HTTPURLResponse}
+        catch {return false}
+    }
     func volume(_ host:String, done:@escaping (Int?) -> Void) {
         guard validIP(host),let url = URL(string:"http://\(host):6095/controller?action=getvolume") else { return }
         client.dataTask(with:url) { data,_,_ in

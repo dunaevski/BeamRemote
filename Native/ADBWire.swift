@@ -428,6 +428,25 @@ struct TVSearchRequest {
         query=cleaned
         input=Data((cleaned+"\nhttps://www.google.com/search?q="+encoded+"\n").utf8)
     }
+    // Android 6 Katniss does not resolve a package-only SEARCH intent.
+    var googleCommand:(service:String,input:Data) {
+        let script="""
+        am start -W -a android.intent.action.SEARCH -n com.google.android.katniss/.search.SearchActivity --es query "$q" --es user_query "$q" 2>&1 | grep -q 'Status: ok' || { echo BEAM_LAUNCH_ERROR; exit 1; }
+        for i in 1 2 3; do
+          sleep 1
+          if dumpsys window | grep 'mCurrentFocus=' | grep -q 'com[.]google[.]android[.]katniss/.*Search'; then
+            echo BEAM_GOOGLE_OPEN; exit 0
+          fi
+        done
+        echo BEAM_NO_SEARCH
+        """
+        // Avoid stdin on legacy adbd for simple dictation. Never interpolate shell syntax.
+        let safe=CharacterSet.alphanumerics.union(CharacterSet(charactersIn:" .,-?!"))
+        if query.unicodeScalars.allSatisfy({safe.contains($0)}),script.utf8.count+query.utf8.count<990 {
+            return ("q='"+query+"'\n"+script,Data())
+        }
+        return ("IFS= read -r q || exit 1\n"+script,Data((query+"\n").utf8))
+    }
     var smartTubeURL:String {
         let safe=CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
         return "youtube://search?query="+(query.addingPercentEncoding(withAllowedCharacters:safe) ?? "")

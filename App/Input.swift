@@ -140,7 +140,7 @@ struct InputSheet:View {
         let device=home.d.id,console=home.consoleID
         speech.start{text in
             guard home.d.id==device,home.consoleID==console else{return}
-            if panel == .search && !typing {
+            if panel.isSearch && !typing {
                 draft=text
                 typing=true;focused=true
                 return
@@ -161,7 +161,7 @@ struct InputSheet:View {
         focused=false;submission?.cancel();speech.stop();home.closeInput()
     }
     private func submitSearch(){
-        guard !sending,!draft.isEmpty else{return}
+        guard !sending,!speech.active,!draft.isEmpty,draft.utf8.count<=512 else{return}
         let device=home.d.id,text=draft
         BeamLog.add(home.d.kind.rawValue+" search: requested")
         sending=true;error="";speech.error=""
@@ -169,7 +169,7 @@ struct InputSheet:View {
             defer {sending=false}
             guard !Task.isCancelled,device==home.d.id else{return}
             do {
-                try await home.searchTV(text)
+                try await home.searchTV(text,smartTube:panel == .smartTube)
                 BeamLog.add("search: command completed")
                 guard !Task.isCancelled,device==home.d.id else{return}
                 close()
@@ -217,18 +217,12 @@ struct InputSheet:View {
                 Image(systemName:"magnifyingglass").accessibilityHidden(true)
                 TextField(speech.active ? "Слушаю…":"Поиск",text:fieldText)
                     .focused($focused).textFieldStyle(.plain)
-                    .submitLabel(.send)
-                    .onSubmit {submitField()}
+                    .submitLabel(panel.isSearch ? .search:.send)
+                    .onSubmit {if panel.isSearch {submitSearch()} else {submitField()}}
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                     .allowsHitTesting(!speech.active && !sending)
                 if sending {ProgressView().frame(width:44)}
                 else {
-                    if panel == .keyboard && !draft.isEmpty && !speech.active {
-                        Button{submitField()}label:{
-                            Image(systemName:"arrow.up.circle.fill").foregroundStyle(Color.accentColor)
-                                .frame(width:44,height:48)
-                        }.accessibilityLabel("Отправить текст")
-                    }
                     Button{if speech.active {speech.endRecording()} else {listen()}}label:{
                         Image(systemName:speech.active ? "stop.circle.fill":"mic")
                             .foregroundStyle(speech.active ? Color.red:Color.primary)
@@ -242,9 +236,9 @@ struct InputSheet:View {
         }.font(.title3).buttonStyle(.plain).padding(.horizontal,10).padding(.bottom,8)
     }
     private var hint:String {
-        if panel == .search {
+        if panel.isSearch {
             switch home.d.kind {
-            case .projector:return "Поиск откроется в SmartTube. Для ввода выберите поле на проекторе. Не вводите пароли."
+            case .projector:return panel == .smartTube ? "Поиск в SmartTube":"Поиск в Google. Для выхода на проекторе нажмите «Домой»."
             case .stick:return "Поиск откроется на стике. Для ввода сначала выберите поле в приложении."
             case .apple:return "Поиск откроется на Apple TV. Для ввода сначала выберите поле в приложении."
             default:return "Откройте поле поиска на ТВ. «Найти» введёт текст и нажмёт OK."
@@ -265,7 +259,7 @@ struct InputSheet:View {
                         let issue=error.isEmpty ? speech.error:error
                         Text(tooLong ? "Сократите текст до 512 байт.":(issue.isEmpty ? hint:issue))
                             .font(.footnote).foregroundStyle(tooLong || !issue.isEmpty ? Color.red:Color.secondary)
-                    } else if panel == .search && sending {
+                    } else if panel.isSearch && sending {
                         ProgressView("Открываю поиск…")
                         Text(draft).font(.headline)
                     } else {
@@ -276,7 +270,7 @@ struct InputSheet:View {
                         }.accessibilityLabel(speech.active ? "Завершить запись":"Начать запись")
                         Text(speech.transcript.isEmpty ? (speech.active ? (speech.recording ? "Слушаю…":"Подождите…"):"Голосовой ввод"):speech.transcript)
                             .font(.title3.weight(.medium))
-                        if panel == .search {
+                        if panel.isSearch {
                             Text("Продиктуйте запрос. После паузы можно исправить текст, запустить поиск или ввести его в открытое поле.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             Button("Ввести вручную"){speech.stop();typing=true;focused=true;speech.error=""}
@@ -286,7 +280,7 @@ struct InputSheet:View {
                         }
                     }
                     if !typing && (!error.isEmpty || !speech.error.isEmpty) {Text(error.isEmpty ? speech.error:error).foregroundStyle(.red)}
-                    if panel != .search && !speech.error.isEmpty && home.console==nil && !typing {
+                    if !panel.isSearch && !speech.error.isEmpty && home.console==nil && !typing {
                         Button("Ввести вручную"){typing=true;focused=true;speech.error=""}
                     }
                 }.padding(.horizontal,16).padding(.vertical,typing ? 6:20)
@@ -294,7 +288,7 @@ struct InputSheet:View {
             .safeAreaInset(edge:.bottom,spacing:0){
                 if typing {
                     VStack(spacing:8){
-                        if panel == .search {
+                        if panel.isSearch {
                             HStack {
                                 Button{submitField()}label:{Label("Ввести",systemImage:"keyboard").frame(maxWidth:.infinity)}
                                     .buttonStyle(.bordered)
@@ -317,7 +311,7 @@ struct InputSheet:View {
             }
         }
         .task{
-            if panel == .voice || panel == .search {listen()}
+            if panel == .voice || panel.isSearch {listen()}
             else {typing=true;await Task.yield();if !Task.isCancelled {focused=true}}
         }
         .onChange(of:phase){_,value in if value == .background {speech.stop();dismiss()}}
@@ -482,10 +476,10 @@ struct StickVoiceSheet:View {
             Image(systemName:voice.listening ? "waveform":"mic.fill")
                 .font(.largeTitle).foregroundStyle(voice.listening ? Color.red:Color.accentColor)
             Text(voice.listening ? "Говорите":"Голосовой поиск").font(.title2.bold())
-            Text(voice.error.isEmpty ? (voice.listening ? (voice.heardAudio ? "Есть звук · пакетов отправлено в очередь — \(voice.packets)":"Канал открыт. Жду звук с микрофона…"):"Открываю поиск на стике…"):voice.error)
+            Text(voice.error.isEmpty ? (voice.listening ? (voice.heardAudio ? "Слышу вас…":"Слушаю…"):"Открываю поиск на стике…"):voice.error)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             if !voice.error.isEmpty && home.d.usesADB {
-                Button("Поиск Google через ADB"){voice.stop();home.openPanel(.search)}
+                Button("Поиск Google"){voice.stop();home.openPanel(.search)}
             }
             Button(voice.listening ? "Завершить":"Закрыть"){voice.stop();dismiss()}
                 .buttonStyle(.borderedProminent).controlSize(.large)

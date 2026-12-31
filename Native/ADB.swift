@@ -280,7 +280,7 @@ final class StickADB {
                     }
                     if inputTimeout != nil {
                         let tokens=reply.split(whereSeparator:{$0.isNewline})
-                        let flags=["BEAM_DONE","BEAM_DPAD","BEAM_FIELD_OK","BEAM_NO_FIELD","BEAM_UI_UNAVAILABLE","BEAM_CLIP_READY","BEAM_CLIP_DENIED","BEAM_CLIP_UNAVAILABLE","BEAM_SMARTTUBE_OPEN","BEAM_LAUNCH_ERROR","BEAM_NO_SEARCH","BEAM_WEB_OK","BEAM_SEARCH_OK"]
+                        let flags=["BEAM_DONE","BEAM_DPAD","BEAM_FIELD_OK","BEAM_NO_FIELD","BEAM_UI_UNAVAILABLE","BEAM_CLIP_READY","BEAM_CLIP_DENIED","BEAM_CLIP_UNAVAILABLE","BEAM_SMARTTUBE_OPEN","BEAM_GOOGLE_OPEN","BEAM_LAUNCH_ERROR","BEAM_NO_SEARCH","BEAM_WEB_OK","BEAM_SEARCH_OK"]
                         let markers=flags.filter{tokens.contains(Substring($0))}
                         BeamLog.add("ADB: "+(markers.isEmpty ? "closed":markers.joined(separator:" ")))
                     }
@@ -346,7 +346,15 @@ final class StickADB {
         """,inputTimeout:12)
         guard ProjectorCommand.accepted(result) else{throw BeamError.message("Удерживайте «Меню» → More settings.")}
     }
-    func search(_ request:TVSearchRequest)async throws {
+    func search(_ request:TVSearchRequest,smartTube:Bool=false)async throws {
+        if projectorMode && !smartTube {
+            let command=request.googleCommand
+            let reply=try await execute(command.service,input:command.input,inputTimeout:15)
+            guard reply.split(whereSeparator:{$0.isNewline}).contains("BEAM_GOOGLE_OPEN") else{
+                throw BeamError.message("Не удалось открыть поиск Google на проекторе.")
+            }
+            return
+        }
         if projectorMode {
             let command=request.smartTubeCommand
             let reply=try await execute(command.service,input:command.input,inputTimeout:15)

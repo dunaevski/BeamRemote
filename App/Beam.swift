@@ -86,7 +86,6 @@ struct Console:View {
     @Environment(\.scenePhase) private var phase
     @Namespace private var selection
     @State private var power=false
-    @State private var setup:Device?
     @State private var general=false
     @State private var settings=false
     @State private var feedback=0
@@ -105,18 +104,15 @@ struct Console:View {
             GeometryReader { geo in
                 ScrollView {
                     VStack(spacing:14){
-                        if !home.sourceNotice.isEmpty {sourceMessage}
+                        if !home.showWakeButton && !home.sourceNotice.isEmpty {sourceMessage}
                         if let console=home.console {
                             gameSession(console)
+                        } else if home.showWakeButton {
+                            wakeButton.frame(maxWidth:.infinity,minHeight:max(240,geo.size.height-30))
                         } else {
-                            if !home.wakeStatus.isEmpty {
-                                HStack {
-                                    ProgressView()
-                                    Text(home.wakeStatus).font(.subheadline)
-                                }.frame(maxWidth:.infinity,minHeight:44)
-                            } else if !home.ready {
+                            if !home.ready && !(home.d.kind == .projector && validIP(home.d.host)) {
                                 Button { settings=true } label:{
-                                    Label(home.status,systemImage:"network").font(.subheadline)
+                                    Label(home.status == "Подключение…" ? home.status:"Настроить подключение",systemImage:"network").font(.subheadline)
                                         .frame(maxWidth:.infinity,minHeight:44).background(surface,in:Capsule())
                                 }
                             }
@@ -140,25 +136,25 @@ struct Console:View {
         .background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())
         .safeAreaInset(edge:.bottom){dock}
         .sensoryFeedback(.selection,trigger:feedback)
-        .onAppear{UIApplication.shared.isIdleTimerDisabled = phase == .active;if !home.ready && home.inputPanel==nil {home.connect()}}
+        .onAppear{UIApplication.shared.isIdleTimerDisabled = phase == .active;if !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}}
         .onDisappear{UIApplication.shared.isIdleTimerDisabled=false}
         .onChange(of:phase){_,value in
             UIApplication.shared.isIdleTimerDisabled = value == .active
             if value != .active {home.endHold()}
-            if value == .active && !settings && !general && setup==nil && !home.ready && home.inputPanel==nil {home.connect()}
+            if value == .active && !settings && !general && !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}
             if value == .background {home.disconnect()}
         }
         .onOpenURL { url in
             guard url.scheme=="beamremote", url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
-            setup=nil;general=false;settings=false;home.showLibrary=false;home.select(device.id)
+            general=false;settings=false;home.showLibrary=false;home.select(device.id)
         }
         .onChange(of:home.d.host){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.d.adbPort){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.d.id){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.consoleID){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.keyboardRequest){_,_ in
-            if home.d.kind.automaticKeyboard && home.consoleID==nil && phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil && setup==nil {
+            if home.d.kind.automaticKeyboard && home.consoleID==nil && phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil {
                 home.openPanel(.keyboard)
             }
         }
@@ -170,7 +166,6 @@ struct Console:View {
                     .presentationDetents(panel == .keyboard ? [.height(180),.large]:[.medium,.large])
             }
         }
-        .sheet(item:$setup){p in ProjectorSetup(home:home,device:p)}
         .sheet(isPresented:$general){SettingsScreen(home:home)}
         .sheet(isPresented:$settings){
             if let console=home.console {DeviceEditor(home:home,value:console)}
@@ -189,6 +184,22 @@ struct Console:View {
             Button("Закрыть",role:.cancel){home.warning=""}
         } message:{Text(home.warning)}
     }
+    private var wakeButton:some View {
+        let waiting = !home.wakeStatus.isEmpty
+        return Button {
+            feedback += 1
+            home.wakeProjector()
+        } label:{
+            VStack(spacing:20){
+                ZStack {
+                    Circle().fill(Color.accentColor.opacity(0.12))
+                    if waiting {ProgressView().controlSize(.large)}
+                    else {Image(systemName:"power").font(.system(size:52,weight:.medium))}
+                }.frame(width:128,height:128).background(.regularMaterial,in:Circle())
+                Text(waiting ? "Включаю…":"Включить проектор").font(.title3.weight(.semibold))
+            }
+        }.disabled(waiting).accessibilityHint("Через Apple TV")
+    }
     private var inputTools:some View {
         HStack(spacing:10){
             tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
@@ -202,6 +213,7 @@ struct Console:View {
                     } else if home.d.kind == .stick {
                         Button{home.nativeAssistant()}label:{Label("Google Ассистент",systemImage:"waveform.circle")}
                     } else if home.d.kind == .projector {
+                        Button{home.openPanel(.smartTube)}label:{Label("Поиск в SmartTube",systemImage:"play.rectangle")}
                         Button{home.nativeAssistant()}label:{Label("Помощник проектора",systemImage:"mic.fill")}
                     }
                 }
@@ -216,11 +228,7 @@ struct Console:View {
     private var sourceMessage:some View {
         HStack(alignment:.top){
             VStack(alignment:.leading,spacing:6){
-                Text(home.sourceNotice).font(.footnote).fixedSize(horizontal:false,vertical:true)
-                if let p=home.settingsProjector {
-                    Button{setup=p}label:{Label("ADB проектора",systemImage:"network")}
-                        .buttonStyle(.bordered).controlSize(.small)
-                }
+                Text(home.sourceNotice.hasPrefix("Пульт проектора") ? home.sourceNotice:"Не удалось выполнить команду проектора.").font(.footnote).fixedSize(horizontal:false,vertical:true)
             }
             Spacer()
             Button{home.sourceNotice=""}label:{Image(systemName:"xmark.circle.fill").frame(width:36,height:36)}
@@ -262,7 +270,7 @@ struct Console:View {
                         Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                     }
                     if home.console==nil && home.ready {
-                        Text(home.media ?? (home.current.isEmpty ? home.status:home.current))
+                        Text(home.media ?? (home.current.isEmpty ? "Подключено":home.current))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
@@ -270,6 +278,8 @@ struct Console:View {
             if home.console != nil {
                 Button{home.openPanel(.voice)}label:{Image(systemName:"mic.fill").frame(width:44,height:44)}
                     .accessibilityLabel("Голосовая команда")
+            } else if home.showWakeButton {
+                Color.clear.frame(width:44,height:44)
             } else if home.d.kind != .ya {
                 Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
                     .accessibilityLabel("Питание")
@@ -482,10 +492,6 @@ struct Console:View {
             APKStatus(home:home)
             if home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil {
                 Button("Только недавние · подключить список"){settings=true}.font(.footnote)
-            } else if home.d.usesADB {
-                if home.appImages.isEmpty && !home.loading && !home.adbStatus.isEmpty {
-                    Button{home.showLibrary=true}label:{Label(home.adbStatus,systemImage:"info.circle")}.font(.footnote)
-                }
             } else if home.tiles.isEmpty {
                 Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
             }
@@ -668,7 +674,7 @@ struct Library:View {
         return NavigationStack{
             List{
                 Section{
-                    if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
+
                     Button(home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
                     if home.d.kind == .stick || home.d.kind == .projector {
                         APKButton(home:home)

@@ -75,6 +75,8 @@ import ItsytvCore
     @Published var sourceNotice=""
     private var wakeAfterSwitch:UUID?
     private var cecTask:Task<Void,Never>?
+    @Published private(set) var projectorOffline=false
+    var showWakeButton:Bool {projectorOffline && consoleID==nil && cecAppleTV != nil && validIP(d.host)}
     @Published private(set) var wakeStatus=""
     private var projectorClient:StickADB?
     private var projectorError=""
@@ -96,7 +98,6 @@ import ItsytvCore
     private var commandQueue:Task<Void,Never>?
     var d:Device {house.selected}
     var room:Room {house.current}
-    var settingsProjector:Device? {d.kind == .projector && consoleID==nil ? d:nil}
     var console:Device? {room.devices.first{$0.id==consoleID && $0.kind == .console && $0.receiver==d.id}}
     var visibleTiles:[Tile] {d.shown(tiles)}
     func toggleVisibility(_ tile:Tile){
@@ -251,7 +252,7 @@ import ItsytvCore
         let id=d.id;house.edit(id,op)
     }
     func disconnect(){
-        cecTask?.cancel();cecTask=nil;wakeStatus=""
+        cecTask?.cancel();cecTask=nil;wakeStatus="";projectorOffline=false
         closeInput();endHold();repeatPending=false
         sourceNotice="";wakeAfterSwitch=nil;switching=UUID()
         projectorClient?.cancel();projectorClient=nil
@@ -276,6 +277,7 @@ import ItsytvCore
         switch device.kind {
         case .projector:
             project("list");readVolume()
+            if consoleID==nil && cecAppleTV != nil {monitorProjector(token,device.host)}
         case .stick:
             Stick.shared.onKeyboard={ [weak self] in
                 guard let self,token==self.epoch,self.ready,self.stickKeyboard.consume() else{return}
@@ -303,6 +305,31 @@ import ItsytvCore
         case .ya:
             helper("list");watch(token)
         default: break
+        }
+    }
+    private func monitorProjector(_ token:Int,_ host:String){
+        timer=Task { [weak self] in
+            var missed=false
+            var delay:UInt64=1
+            while !Task.isCancelled {
+                do {try await Task.sleep(nanoseconds:delay*1_000_000_000)} catch {return}
+                let responded=await Xiaomi.shared.responds(host)
+                guard let self,!Task.isCancelled,self.epoch==token else{return}
+                if responded {
+                    if self.projectorOffline {
+                        self.projectorOffline=false
+                        if !self.loading {self.project("list")}
+                        self.readVolume()
+                    }
+                } else if missed && !self.projectorOffline {
+                    self.projectorOffline=true
+                    self.ready=false
+                    self.status="Проектор недоступен"
+                    self.snapshot(false)
+                }
+                missed = !responded
+                delay=responded ? 8:(self.projectorOffline ? 4:1)
+            }
         }
     }
     func watch(_ token:Int){
@@ -362,6 +389,7 @@ import ItsytvCore
         let token=epoch
         Xiaomi.shared.volume(d.host){n in
             guard token==self.epoch else{return}
+            if n != nil {self.projectorOffline=false}
             self.volume=n.map{String($0)} ?? ""; self.snapshot(self.ready)
         }
     }
@@ -378,6 +406,7 @@ import ItsytvCore
                 }
             }
             self.ready=list != nil || info=="Проектор · запрос отправлен"
+            if self.ready {self.projectorOffline=false}
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
             self.snapshot(self.ready)
@@ -421,10 +450,10 @@ import ItsytvCore
             guard await sendWake(to:apple),!Task.isCancelled,token==epoch else{return}
             for _ in 0..<7 {
                 guard !Task.isCancelled,token==epoch,!ready else{return}
-                if !loading && validIP(d.host) {project("list")}
+                if !projectorOffline && !loading && validIP(d.host) {project("list")}
                 try? await Task.sleep(nanoseconds:5_000_000_000)
             }
-            if !Task.isCancelled,token==epoch,!ready {status="Проектор пока не отвечает"}
+            if !Task.isCancelled,token==epoch,showWakeButton {warning="Проектор пока не отвечает. Попробуйте ещё раз."}
         }
     }
     private func sendWake(to apple:Device)async->Bool {
@@ -452,7 +481,8 @@ import ItsytvCore
                 warning="Разрешите Beam доступ к локальной сети."
                 return false
             case .error(let error):
-                warning=error
+                sourceNotice=error
+                warning="Не удалось подключиться к Apple TV."
                 return false
             default:break
             }
@@ -612,7 +642,7 @@ import ItsytvCore
                         Xiaomi.shared.request(d.host,key,false){info,_ in
                             self.repeatPending=false
                             guard self.held?.id==id else{return}
-                            if info != "Проектор · запрос отправлен" {self.endHold(id);self.warning=info}
+                            if info != "Проектор · запрос отправлен" {self.endHold(id);self.sourceNotice=info}
                         }
                     }
                     try? await Task.sleep(nanoseconds:220_000_000)
@@ -730,7 +760,7 @@ import ItsytvCore
                     return
                 }
                 adbStatus=error.localizedDescription
-                if package != nil {warning=adbStatus}
+                if package != nil {warning="Не удалось открыть приложение на стике."}
             }
         }
     }
@@ -760,7 +790,8 @@ import ItsytvCore
 }
 
 enum InputPanel:String,Identifiable {
-    case voice,keyboard,stickVoice,search
+    case voice,keyboard,stickVoice,search,smartTube
+    var isSearch:Bool {self == .search || self == .smartTube}
     var id:String {rawValue}
 }
 extension Home {
@@ -768,7 +799,7 @@ extension Home {
         BeamLog.add(d.kind.rawValue+" mic: opened")
         openPanel(console == nil ? .search:.voice)
     }
-    func searchTV(_ text:String)async throws {
+    func searchTV(_ text:String,smartTube:Bool=false)async throws {
         guard console==nil,let request=TVSearchRequest(text) else{throw BeamError.message("Проверьте длину запроса.")}
         let device=d,token=epoch
         if device.kind == .apple {
@@ -816,7 +847,7 @@ extension Home {
             let client=try StickADB(device)
             textClient?.cancel();textClient=client
             defer {if textClient===client {textClient=nil}}
-            try await client.search(request)
+            try await client.search(request,smartTube:smartTube)
         }
     }
     func nativeAssistant(){

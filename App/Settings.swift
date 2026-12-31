@@ -31,9 +31,6 @@ struct RemoteSettings:View {
                             .buttonStyle(.borderless).accessibilityLabel("Подключить заново")
                     }
                 }
-                NavigationLink{BeamDiagnostics(home:home)}label:{
-                    Label(home.d.kind == .projector ? "Диагностика и HDMI-CEC":"Диагностика",systemImage:"stethoscope")
-                }
                 Section("Персонализация"){
                     NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
                     Button{library=true}label:{Label("Приложения и порядок",systemImage:"square.grid.2x2.fill")}
@@ -70,6 +67,11 @@ struct SettingsScreen:View {
                     LabeledContent("Данные виджета",value:Snapshot.shared==nil ? "Нет доступа":"Доступны")
                 } header:{Text("Виджеты")} footer:{
                     Text(Snapshot.shared==nil ? "Фоновые команды управляют последним устройством. Для названий и комнат в GBox сохраните расширение и общую App Group в обоих профилях.":"Beam сохраняет состояние при подключении. Для открытия Beam нажмите стрелку в углу виджета. Команды пульта выполняются в фоне.")
+                }
+                Section {
+                    NavigationLink{BeamDiagnostics(home:home)}label:{
+                        Label(home.d.kind == .projector ? "Диагностика и HDMI-CEC":"Диагностика",systemImage:"stethoscope")
+                    }
                 }
                 Section("О приложении"){
                     LabeledContent("Версия",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")
@@ -625,6 +627,11 @@ private struct BeamDiagnostics:View {
     }
     var body:some View {
         List {
+            Section(home.d.name){
+                Text(home.status)
+                if !home.sourceNotice.isEmpty {Text(home.sourceNotice)}
+                if !home.adbStatus.isEmpty {Text(home.adbStatus)}
+            }
             if running {ProgressView("Проверяю…")}
             if !result.isEmpty {Text(result).font(.subheadline).textSelection(.enabled)}
             if home.d.kind == .projector {
@@ -646,9 +653,15 @@ private struct BeamDiagnostics:View {
                     Toggle("Латиница через поле Android",isOn:Binding(get:{home.d.textViaField==true},set:{v in home.edit{$0.textViaField=v}}))
                     Button("Ввести Beam123"){sendSample("Beam123")}
                     Button("Ввести «Привет»"){sendSample("Привет")}
+                    Button("Найти Beam123 в Google"){
+                        test("google"){_ in
+                            try await home.searchTV("Beam123")
+                            return "Google открыт. Проверьте запрос на экране."
+                        }
+                    }
                     Button("Найти Beam123 в SmartTube"){
                         test("smarttube"){_ in
-                            try await home.searchTV("Beam123")
+                            try await home.searchTV("Beam123",smartTube:true)
                             return "Окно поиска открыто. Проверьте запрос на экране."
                         }
                     }

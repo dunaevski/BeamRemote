@@ -32,7 +32,7 @@ public final class BeamCatalog {
     }
     // One authorized ADB operation. Do not dump the window or return field contents.
     private static boolean setFocusedText(String text) {
-        if(android.os.Build.VERSION.SDK_INT<24)return false;
+        if(android.os.Build.VERSION.SDK_INT<23)return false;
         HandlerThread worker=new HandlerThread("BeamInput");
         worker.start();
         UiAutomation ui=null;
@@ -40,8 +40,13 @@ public final class BeamCatalog {
             Class<?> binder=Class.forName("android.app.IUiAutomationConnection");
             Object connection=Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
             ui=UiAutomation.class.getConstructor(Looper.class,binder).newInstance(worker.getLooper(),connection);
-            // FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES keeps Projectivy running.
-            UiAutomation.class.getMethod("connect",int.class).invoke(ui,1);
+            if(android.os.Build.VERSION.SDK_INT>=24){
+                // FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES is available from Nougat.
+                UiAutomation.class.getMethod("connect",int.class).invoke(ui,1);
+            } else {
+                // Marshmallow supports ACTION_SET_TEXT but only has connect().
+                UiAutomation.class.getMethod("connect").invoke(ui);
+            }
             AccessibilityNodeInfo root=ui.getRootInActiveWindow();
             if(root==null)return false;
             AccessibilityNodeInfo field=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);

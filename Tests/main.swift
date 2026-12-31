@@ -238,8 +238,8 @@ func searchReply(_ browser:String,_ focus:String)->String {
     return shellReply(mocks+TVSearchRequest.script,search.input)
 }
 precondition(searchReply("org.browser","org.browser")=="BEAM_WEB_OK\n")
-precondition(searchReply("android","com.google.android.katniss")=="key 3\nBEAM_SEARCH_OK\n")
-precondition(searchReply("android","com.google.android.youtube.tv")=="key 3\nkey 3\n")
+precondition(searchReply("android","com.google.android.katniss")=="BEAM_SEARCH_OK\n")
+precondition(searchReply("android","com.google.android.youtube.tv")=="")
 let shellMocks="""
 app_process(){ [ "$BEAM_INPUT" = 'Привет, мир!' ] && echo BEAM_FIELD_OK; }
 input(){ echo "$2"; }
@@ -252,3 +252,25 @@ func projection(_ value:ProjectorInput)->String {
 precondition(projection(cyrillic)=="BEAM_DONE\n")
 precondition(projection(direct)=="Hello%sTV%s123\nBEAM_DONE\n")
 print("Projector field, key fallback, browser, Google focus and background YouTube checks OK")
+
+precondition(ProjectorInput("Beam123")?.directScript=="input text 'Beam123' && echo BEAM_DONE")
+precondition(direct.directScript=="input text 'Hello%sTV%s123' && echo BEAM_DONE")
+for query in ["'","A;B","$(id)","x\ny","100%s","Привет","a&b","x|y","x\0y"] {
+    precondition(ProjectorInput(query)?.directScript==nil)
+}
+precondition(!TVSearchRequest.script.contains("input keyevent"))
+precondition(!TVSearchRequest.smartTubeScript.contains("katniss"))
+precondition(ProjectorCommand.home.script(preferProjectivy:false)=="input keyevent 3 && echo BEAM_DONE")
+let smartURL=String(decoding:search.smartTubeInput,as:UTF8.self)
+precondition(smartURL.removingPercentEncoding=="https://www.youtube.com/results?search_query=Привет мир & 42\n")
+let smartMocks="""
+sleep(){ :; }
+am(){ echo "Status: ok"; }
+dumpsys(){ echo "mCurrentFocus=Window{abc u0 org.smarttube.stable/.SearchTagsActivity}"; }
+
+"""
+precondition(shellReply(smartMocks+TVSearchRequest.smartTubeScript,search.smartTubeInput)=="BEAM_SMARTTUBE_OPEN\n")
+let clipboardMock="app_process(){ echo BEAM_CLIP_READY; }\n"
+let clipboardScript=cyrillic.pasteScript(size:3).replacingOccurrences(of:"/data/local/tmp/",with:NSTemporaryDirectory()+"/")
+precondition(shellReply(clipboardMock+clipboardScript,Data([0,1,2])+cyrillic.bytes)=="BEAM_CLIP_READY\n")
+print("SDK 23 direct input, clipboard-only outcome and SmartTube search routing OK")

@@ -119,7 +119,8 @@ struct InputSheet:View {
             guard home.d.id==device,home.consoleID==console else{return}
             if panel == .search && !typing {
                 draft=text
-                submitSearch()
+                if home.d.kind == .projector {typing=true;focused=true}
+                else {submitSearch()}
                 return
             }
             let action:SpokenAction=typing ? .dictate(text):.parse(text)
@@ -181,7 +182,7 @@ struct InputSheet:View {
             focused=true
             return
         }
-        if panel == .search && home.d.kind != .apple {submitSearch()}
+        if panel == .search && home.d.kind == .stick {submitSearch()}
         else {send()}
     }
     private var composer:some View {
@@ -190,7 +191,7 @@ struct InputSheet:View {
                 Image(systemName:"magnifyingglass").accessibilityHidden(true)
                 TextField(speech.active ? "Слушаю…":"Поиск",text:fieldText)
                     .focused($focused).textFieldStyle(.plain)
-                    .submitLabel(panel == .search ? .search:.send)
+                    .submitLabel(panel == .search && home.d.kind != .projector ? .search:.send)
                     .onSubmit {submitField()}
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                     .allowsHitTesting(!speech.active && !sending)
@@ -209,9 +210,9 @@ struct InputSheet:View {
         }.font(.title3).buttonStyle(.plain).padding(.horizontal,10).padding(.bottom,8)
     }
     private var hint:String {
-        if panel == .search && home.d.kind != .apple {return "Запрос передаётся на ТВ через ADB."}
+        if panel == .search && home.d.kind == .stick {return "Запрос передаётся на ТВ через ADB."}
         switch home.d.kind {
-        case .projector:return "Текст заменит содержимое поля. При вставке может измениться буфер обмена. Не вводите пароли."
+        case .projector:return "«Отправить» вводит текст в выбранное поле проектора. Возможна замена текста и буфера обмена. Не вводите пароли."
         case .ya:return "Нужны Beam TV 3.0 и Android 13 или новее. Выберите текстовое поле на ТВ."
         default:return "Сначала выберите поле ввода в приложении на телевизоре."
         }
@@ -222,8 +223,9 @@ struct InputSheet:View {
                 VStack(spacing:16){
                     if typing {
                         let tooLong=fieldText.wrappedValue.utf8.count>512
-                        Text(tooLong ? "Сократите текст до 512 байт.":hint)
-                            .font(.footnote).foregroundStyle(tooLong ? Color.red:Color.secondary)
+                        let issue=error.isEmpty ? speech.error:error
+                        Text(tooLong ? "Сократите текст до 512 байт.":(issue.isEmpty ? hint:issue))
+                            .font(.footnote).foregroundStyle(tooLong || !issue.isEmpty ? Color.red:Color.secondary)
                     } else if panel == .search && sending {
                         ProgressView("Открываю поиск…")
                         Text(draft).font(.headline)
@@ -235,7 +237,10 @@ struct InputSheet:View {
                         }.accessibilityLabel(speech.active ? "Завершить запись":"Начать запись")
                         Text(speech.transcript.isEmpty ? (speech.active ? "Слушаю…":"Голосовая команда"):speech.transcript)
                             .font(.title3.weight(.medium))
-                        if panel == .search {
+                        if panel == .search && home.d.kind == .projector {
+                            Text("Продиктуйте текст. Затем выберите поиск в SmartTube или отправьте текст в открытое поле проектора.")
+                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        } else if panel == .search {
                             Text(home.d.kind == .apple ? "Скажите, что найти на Apple TV. iPhone передаст распознанный текст в поле поиска.":"Скажите, что найти в Google. Запрос откроется на ТВ в приложении Google или в браузере.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         } else {
@@ -243,13 +248,24 @@ struct InputSheet:View {
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
                     }
-                    if !error.isEmpty || !speech.error.isEmpty {Text(error.isEmpty ? speech.error:error).foregroundStyle(.red)}
+                    if !typing && (!error.isEmpty || !speech.error.isEmpty) {Text(error.isEmpty ? speech.error:error).foregroundStyle(.red)}
                     if !speech.error.isEmpty && home.console==nil && !typing {
                         Button("Ввести вручную"){typing=true;focused=true;speech.error=""}
                     }
                 }.padding(.horizontal,16).padding(.vertical,typing ? 6:20)
             }
-            .safeAreaInset(edge:.bottom,spacing:0){if typing {composer}}
+            .safeAreaInset(edge:.bottom,spacing:0){
+                if typing {
+                    VStack(spacing:8){
+                        if panel == .search && home.d.kind == .projector {
+                            Button{submitSearch()}label:{Label("Найти в SmartTube",systemImage:"magnifyingglass")}
+                                .buttonStyle(.bordered)
+                                .disabled(speech.active || sending || draft.isEmpty || draft.utf8.count>512)
+                        }
+                        composer
+                    }
+                }
+            }
             .navigationTitle(home.console?.name ?? home.d.name).navigationBarTitleDisplayMode(.inline)
             .toolbar{
                 if !typing {
@@ -342,10 +358,12 @@ private final class VoiceConverter {
     private var engine:AVAudioEngine?
     private var token:UUID?
     private var ownsAudio=false
+    @Published var packets=0
+    @Published var heardAudio=false
     private var samples=Data()
     func start(_ host:String)async{
         let id=UUID()
-        token=id
+        token=id;packets=0;heardAudio=false
         let permitted=await withCheckedContinuation{continuation in
             AVAudioApplication.requestRecordPermission{continuation.resume(returning:$0)}
         }
@@ -376,9 +394,12 @@ private final class VoiceConverter {
                 guard let audio=converter.convert(buffer) else{return}
                 Task { @MainActor in
                     guard let self,self.token==id,self.listening else{return}
+                    if !self.heardAudio && audio.withUnsafeBytes({ raw in
+                        raw.bindMemory(to:Int16.self).contains{ $0.magnitude>300 }
+                    }) {self.heardAudio=true}
                     self.samples.append(audio)
                     while self.samples.count>=8192 {
-                        Stick.shared.sendAudio(Data(self.samples.prefix(8192)),token:id)
+                        if Stick.shared.sendAudio(Data(self.samples.prefix(8192)),token:id) {self.packets+=1}
                         self.samples.removeFirst(8192)
                     }
                 }
@@ -390,7 +411,13 @@ private final class VoiceConverter {
                 try? await Task.sleep(nanoseconds:100_000_000)
             }
         } catch {self.error=error.localizedDescription}
-        if token==id {stop()}
+        if token==id {
+            stop()
+            if error.isEmpty {
+                if packets==0 {error="Голосовой канал закрылся до передачи звука."}
+                else if !heardAudio {error="Микрофон не уловил звук. Поднесите iPhone ближе и повторите."}
+            }
+        }
     }
     func stop(){
         guard let id=token else{return}
@@ -398,7 +425,7 @@ private final class VoiceConverter {
         engine?.stop();engine?.inputNode.removeTap(onBus:0);engine=nil
         if !samples.isEmpty && samples.count<8192 {
             samples.append(Data(count:8192-samples.count))
-            Stick.shared.sendAudio(samples,token:id)
+            if Stick.shared.sendAudio(samples,token:id) {packets+=1}
         }
         samples.removeAll();Stick.shared.finishVoice(id)
         if ownsAudio {try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation);ownsAudio=false}
@@ -414,7 +441,7 @@ struct StickVoiceSheet:View {
             Image(systemName:voice.listening ? "waveform":"mic.fill")
                 .font(.largeTitle).foregroundStyle(voice.listening ? Color.red:Color.accentColor)
             Text(voice.listening ? "Говорите":"Голосовой поиск").font(.title2.bold())
-            Text(voice.error.isEmpty ? (voice.listening ? "Звук с iPhone передаётся на стик.":"Открываю поиск на стике…"):voice.error)
+            Text(voice.error.isEmpty ? (voice.listening ? (voice.heardAudio ? "Есть звук · пакетов отправлено в очередь — \(voice.packets)":"Канал открыт. Жду звук с микрофона…"):"Открываю поиск на стике…"):voice.error)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             if !voice.error.isEmpty && home.d.usesADB {
                 Button("Поиск Google через ADB"){voice.stop();home.openPanel(.search)}

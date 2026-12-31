@@ -123,7 +123,7 @@ final class StickADB {
         let result=try await execute("pm install -r -S "+String(apk.size),apk:apk,progress:progress)
         try APKFile.check(result)
     }
-    private func execute(_ service:String,input:Data=Data(),apk:APKFile?=nil,progress:((Double)->Void)?=nil)async throws->String {
+    private func execute(_ service:String,input:Data=Data(),inputTimeout:TimeInterval?=nil,apk:APKFile?=nil,progress:((Double)->Void)?=nil)async throws->String {
         let file=try apk.map{try FileHandle(forReadingFrom:$0.url)}
         defer {try? file?.close()}
         let total=apk?.size ?? input.count
@@ -134,60 +134,72 @@ final class StickADB {
             DispatchQueue.global().asyncAfter(deadline:.now()+seconds,execute:item)
             return item
         }
-        var timer=watchdog(40)
+        let deadline=inputTimeout.map { DispatchTime.now() + $0 }
+        var stage="подключение и авторизация"
+        var timer=watchdog(inputTimeout ?? 40)
         var renewed=DispatchTime.now()
         defer {timer.cancel();connection.cancel()}
-        if let handshake {
-            try await handshake.value
-        } else {
-            connection.start(queue:DispatchQueue(label:"beam.adb"))
-            try await authorize()
-        }
-        let mode=total==0 ? "shell:":"exec:"
-        var offset=0
-        try await send("OPEN",1,0,Data((mode+service+"\0").utf8))
-        var result=Data()
-        var remote:UInt32?
-        while true {
-            try Task.checkCancellation()
-            let (command,id,local,payload)=try await receive()
-            guard local==1,id>0,remote==nil || remote==id else{throw Self.invalid}
-            switch command {
-            case "OKAY":
-                remote=id
-                if file != nil,offset==total || DispatchTime.now() > renewed + 15 {
-                    timer.cancel()
-                    timer=watchdog(offset==total ? 180:60)
-                    renewed = .now()
-                }
-                if file != nil,offset>lastProgress && (offset==total || offset-lastProgress>=max(total/200,65536)) {
-                    lastProgress=offset
-                    progress?(Double(offset)/Double(total))
-                }
-                if offset<total {
-                    let end=min(total,offset+(file==nil ? 4096:sendLimit))
-                    let chunk:Data
-                    if let file {
-                        guard let bytes=try file.read(upToCount:end-offset),!bytes.isEmpty else{throw APKError.changed}
-                        chunk=bytes
-                    } else {chunk=input.subdata(in:offset..<end)}
-                    try await send("WRTE",1,id,chunk)
-                    offset+=chunk.count
-                }
-            case "WRTE":
-                guard remote==id,result.count+payload.count<=12_000_000 else{throw Self.invalid}
-                result.append(payload)
-                try await send("OKAY",1,id)
-            case "CLSE":
-                try? await send("CLSE",1,id)
-                let reply=String(decoding:result,as:UTF8.self)
-                if file != nil && offset<total {
-                    try APKFile.check(reply)
-                    throw APKError.changed
-                }
-                return reply
-            default:throw Self.invalid
+        do {
+            if let handshake {
+                try await handshake.value
+            } else {
+                connection.start(queue:DispatchQueue(label:"beam.adb"))
+                try await authorize()
             }
+            stage="открытие команды"
+            let mode=total==0 ? "shell:":"exec:"
+            var offset=0
+            try await send("OPEN",1,0,Data((mode+service+"\0").utf8))
+            var result=Data()
+            var remote:UInt32?
+            while true {
+                try Task.checkCancellation()
+                let (command,id,local,payload)=try await receive()
+                guard local==1,id>0,remote==nil || remote==id else{throw Self.invalid}
+                switch command {
+                case "OKAY":
+                    remote=id
+                    stage=offset<total ? "передача данных":"ответ устройства"
+                    if file != nil,offset==total || DispatchTime.now() > renewed + 15 {
+                        timer.cancel()
+                        timer=watchdog(offset==total ? 180:60)
+                        renewed = .now()
+                    }
+                    if file != nil,offset>lastProgress && (offset==total || offset-lastProgress>=max(total/200,65536)) {
+                        lastProgress=offset
+                        progress?(Double(offset)/Double(total))
+                    }
+                    if offset<total {
+                        let end=min(total,offset+(file==nil ? 4096:sendLimit))
+                        let chunk:Data
+                        if let file {
+                            guard let bytes=try file.read(upToCount:end-offset),!bytes.isEmpty else{throw APKError.changed}
+                            chunk=bytes
+                        } else {chunk=input.subdata(in:offset..<end)}
+                        try await send("WRTE",1,id,chunk)
+                        offset+=chunk.count
+                    }
+                case "WRTE":
+                    guard remote==id,result.count+payload.count<=12_000_000 else{throw Self.invalid}
+                    stage="завершение команды"
+                    result.append(payload)
+                    try await send("OKAY",1,id)
+                case "CLSE":
+                    try? await send("CLSE",1,id)
+                    let reply=String(decoding:result,as:UTF8.self)
+                    if file != nil && offset<total {
+                        try APKFile.check(reply)
+                        throw APKError.changed
+                    }
+                    return reply
+                default:throw Self.invalid
+                }
+            }
+        } catch {
+            if let deadline,DispatchTime.now() >= deadline {
+                throw BeamError.message("Тайм-аут ADB · \(stage). Проверьте подключение и активное поле.")
+            }
+            throw error
         }
     }
     func verifyProjector()async throws {
@@ -200,13 +212,20 @@ final class StickADB {
     func projector(_ command:ProjectorCommand)async throws {
         guard projectorMode else{throw Self.invalid}
         let action:ProjectorCommand = command == .recent && useAppSwitch ? .appSwitch:command
-        let reply=try await execute(action.script(preferProjectivy:preferProjectivy))
+        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .home ? 4:nil)
         guard ProjectorCommand.accepted(reply) else{
             throw BeamError.message("Проектор отклонил команду ADB")
         }
     }
-    func googleSearch(_ request:TVSearchRequest)async throws {
-        let reply=try await execute(TVSearchRequest.script,input:request.input)
+    func search(_ request:TVSearchRequest)async throws {
+        if projectorMode {
+            let reply=try await execute(TVSearchRequest.smartTubeScript,input:request.smartTubeInput,inputTimeout:15)
+            guard reply.split(whereSeparator:{$0.isNewline}).contains("BEAM_SMARTTUBE_OPEN") else{
+                throw BeamError.message("SmartTube не получил фокус. Откройте поиск в приложении и используйте клавиатуру Beam.")
+            }
+            return
+        }
+        let reply=try await execute(TVSearchRequest.script,input:request.input,inputTimeout:20)
         let lines=reply.split(whereSeparator:{$0.isNewline})
         guard lines.contains("BEAM_SEARCH_OK") || lines.contains("BEAM_WEB_OK") else{
             throw BeamError.message("Google не получил фокус. Выберите браузер по умолчанию на Android TV или откройте поиск в приложении и нажмите клавиатуру Beam.")
@@ -214,9 +233,16 @@ final class StickADB {
     }
     func typeText(_ text:String)async throws {
         guard projectorMode,let value=ProjectorInput(text) else{throw Self.invalid}
+        if let script=value.directScript {
+            let reply=try await execute(script,inputTimeout:8)
+            guard ProjectorCommand.accepted(reply) else{
+                throw BeamError.message("Проектор отклонил input text. Выберите поле ввода.")
+            }
+            return
+        }
         guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
               let utility=try? Data(contentsOf:url),utility.count<65536 else{throw Self.invalid}
-        let reply=try await execute(value.pasteScript(size:utility.count),input:utility+value.bytes)
+        let reply=try await execute(value.pasteScript(size:utility.count),input:utility+value.bytes,inputTimeout:15)
         guard ProjectorCommand.accepted(reply) else{
             if reply.contains("BEAM_PASSWORD") {
                 throw BeamError.message("Для пароля используйте клавиатуру проектора.")
@@ -225,7 +251,7 @@ final class StickADB {
                 throw BeamError.message("Прошивка запретила запись в буфер обмена. Попробуйте латиницу или цифры.")
             }
             if reply.contains("BEAM_CLIP_READY") {
-                throw BeamError.message("Отправлена команда вставки. Если текст не появился, выберите «Вставить» на проекторе.")
+                throw BeamError.message("Текст скопирован в буфер проектора. Выберите «Вставить» в поле, если приложение это позволяет.")
             }
             throw BeamError.message("Не удалось запустить вставку через BeamCatalog. Латиница и цифры отправляются отдельно через Android.")
         }

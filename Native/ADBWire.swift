@@ -60,9 +60,10 @@ struct StickCatalog {
 // Only fixed projector actions are sent. The source number is a Xiaomi
 // ExternalSourceActivity input ID, not an Android key code.
 enum ProjectorCommand {
-    case recent, quickMenu, hdmi3, appSwitch, playback, assistant
+    case recent, quickMenu, hdmi3, appSwitch, playback, assistant, home
     func script(preferProjectivy:Bool)->String {
         switch self {
+        case .home:return "input keyevent 3 && echo BEAM_DONE"
         case .assistant:return "am start -W -a android.intent.action.VOICE_ASSIST 2>&1 | grep -q '^Status: ok' && echo BEAM_DONE || (input keyevent 231 && echo BEAM_DONE)"
         case .playback:return "input keyevent 85 && echo BEAM_DONE"
         case .appSwitch:return "input keyevent 187 && echo BEAM_DONE"
@@ -209,6 +210,15 @@ struct ProjectorInput {
         ascii=text.utf8.allSatisfy{(32...126).contains($0) && $0 != 37}
         bytes=Data(text.utf8)
     }
+    // Keep the legacy shell service under 1024 bytes. Only this allowlist
+    // can go into a command. Quotes, percent escapes and Unicode use stdin.
+    var directScript:String? {
+        guard bytes.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
+            (48...57).contains($0) || [32,45,46,95].contains($0) }) else{return nil}
+        let encoded=String(decoding:bytes,as:UTF8.self).replacingOccurrences(of:" ",with:"%s")
+        guard encoded.utf8.count<=950 else{return nil}
+        return "input text '\(encoded)' && echo BEAM_DONE"
+    }
     func pasteScript(size:Int)->String{
         let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
         return """
@@ -223,7 +233,7 @@ struct ProjectorInput {
         case "$result" in
           *BEAM_FIELD_OK*) echo BEAM_DONE ;;
           *BEAM_PASSWORD*) echo BEAM_PASSWORD ;;
-          *BEAM_CLIP_READY*) echo BEAM_CLIP_READY; input keyevent 279 && echo BEAM_DONE ;;
+          *BEAM_CLIP_READY*) echo BEAM_CLIP_READY ;;
           *BEAM_CLIP_DENIED*) echo BEAM_CLIP_DENIED ;;
           *) if [ \(ascii ? 1:0) = 1 ]; then
                input text "$(printf '%s' "$BEAM_INPUT" | sed 's/ /%s/g')" && echo BEAM_DONE
@@ -326,6 +336,18 @@ struct TVSearchRequest {
         query=cleaned
         input=Data((cleaned+"\nhttps://www.google.com/search?q="+encoded+"\n").utf8)
     }
+    var smartTubeInput:Data {
+        let encoded=query.addingPercentEncoding(withAllowedCharacters:.alphanumerics)!
+        return Data(("https://www.youtube.com/results?search_query="+encoded+"\n").utf8)
+    }
+    static let smartTubeScript="""
+    IFS= read -r url || exit 1
+    pkg=org.smarttube.stable
+    if am start -W -a android.intent.action.VIEW -p "$pkg" -d "$url" 2>&1 | grep -q '^Status: ok'; then
+      sleep 1
+      dumpsys window | grep 'mCurrentFocus=' | grep -Fq " $pkg/" && echo BEAM_SMARTTUBE_OPEN
+    fi
+    """
     static let script="""
     IFS= read -r query || exit 1
     IFS= read -r url || exit 1
@@ -343,10 +365,8 @@ struct TVSearchRequest {
     pkg=com.google.android.katniss
     pm path "$pkg" | grep -q ^package: || pkg=com.google.android.googlequicksearchbox
     pm path "$pkg" | grep -q ^package: || exit 1
-    input keyevent 3
-    sleep 1
     if am start -W -a android.intent.action.SEARCH -p "$pkg" --es query "$query" 2>&1 | grep -q '^Status: ok'; then
-      focused "$pkg" && echo BEAM_SEARCH_OK || input keyevent 3
+      focused "$pkg" && echo BEAM_SEARCH_OK
     fi
     """
 }

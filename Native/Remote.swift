@@ -98,9 +98,10 @@ final class Stick {
         return true
     }
     func voiceReady(_ token:UUID)->Bool {voiceToken==token && voiceSession != nil && ready}
-    func sendAudio(_ data:Data,token:UUID){
-        guard voiceToken==token,let id=voiceSession,ready,(8192...20480).contains(data.count) else{return}
-        remote?.send(StickIME.voicePacket(id,audio:data))
+    func sendAudio(_ data:Data,token:UUID)->Bool {
+        guard voiceToken==token,let id=voiceSession,ready,let remote,(8192...20480).contains(data.count) else{return false}
+        remote.send(StickIME.voicePacket(id,audio:data))
+        return true
     }
     func finishVoice(_ token:UUID){
         guard voiceToken==token else{return}

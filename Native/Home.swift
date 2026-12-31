@@ -503,6 +503,14 @@ import ItsytvCore
         }
         switch d.kind {
         case .projector:
+            if cmd=="home",d.projectorADB,console==nil {
+                let device=d,token=epoch
+                Task {
+                    let ok=await adbProjector(device,.home)
+                    if !ok,token==epoch {project("home")}
+                }
+                return
+            }
             guard cmd=="play" else{project(cmd);return}
             guard console==nil else{return}
             let device=d,token=epoch
@@ -609,7 +617,7 @@ extension Home {
     func assistant(){
         if console != nil || d.kind == .ya {openPanel(.voice);return}
         if d.kind == .stick && (ready || !d.usesADB) {nativeAssistant();return}
-        if d.kind == .projector && !d.projectorADB {warning="Для поиска Google подключите ADB проектора.";return}
+        if d.kind == .projector && !d.projectorADB {warning="Для ввода подключите ADB проектора.";return}
         if d.kind == .apple && !ready {warning="Подключите Apple TV.";return}
         openPanel(.search)
     }
@@ -635,7 +643,7 @@ extension Home {
             let client=try StickADB(device)
             textClient?.cancel();textClient=client
             defer {if textClient===client {textClient=nil}}
-            try await client.googleSearch(request)
+            try await client.search(request)
         }
     }
     func nativeAssistant(){

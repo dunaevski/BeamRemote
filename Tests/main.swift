@@ -195,3 +195,13 @@ func testAPK()throws {
 }
 try testAPK()
 print("APK inspection, immutable file copy and Android install replies OK")
+let search=TVSearchRequest("  Привет\nмир & 42  ")!
+precondition(search.query=="Привет мир & 42")
+let searchFields=String(decoding:search.input,as:UTF8.self).split(separator:"\n")
+precondition(searchFields.count==2 && searchFields[1].hasPrefix("https://www.google.com/search?q="))
+precondition(String(searchFields[1]).removingPercentEncoding=="https://www.google.com/search?q=Привет мир & 42")
+precondition(TVSearchRequest(" \n ")==nil && TVSearchRequest("a\0b")==nil)
+precondition(!TVSearchRequest.script.contains(search.query))
+keyboard.receive([0xf2,1,0][...])
+precondition(keyboard.voiceStart==0)
+print("Voice search queries, encoding and zero session ID OK")

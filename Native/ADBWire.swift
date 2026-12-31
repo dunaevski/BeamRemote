@@ -148,8 +148,8 @@ struct StickIME {
             return (numbers,parts)
         }
         let parts=fields(data).1
-        voiceStart=parts[30].flatMap{fields($0).0[1]}
-        voiceEnd=parts[32].flatMap{fields($0).0[1]}
+        voiceStart=parts[30].map{fields($0).0[1] ?? 0}
+        voiceEnd=parts[32].map{fields($0).0[1] ?? 0}
         if let message=parts[20] {
             let info=fields(message).1
             ime=info[1].flatMap{fields($0).0[1]}
@@ -319,4 +319,33 @@ final class APKFile:Identifiable {
         let detail=lines.first{$0.contains("INSTALL_") || $0.contains("Failure") || $0.contains("Error")}
         throw APKError.rejected(String((detail ?? "Android не подтвердил установку. Проверьте экран устройства и список приложений.").prefix(220)))
     }
+}
+
+// Both values travel on stdin. The shell source contains only fixed package names and actions.
+struct TVSearchRequest {
+    let query:String
+    let input:Data
+    init?(_ text:String){
+        let cleaned=text.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")
+        guard !cleaned.isEmpty,cleaned.utf8.count<=512,!cleaned.utf8.contains(0),
+              let encoded=cleaned.addingPercentEncoding(withAllowedCharacters:.alphanumerics) else{return nil}
+        query=cleaned
+        input=Data((cleaned+"\nhttps://www.google.com/search?q="+encoded+"\n").utf8)
+    }
+    static let script="""
+    IFS= read -r query || exit 1
+    IFS= read -r url || exit 1
+    for pkg in com.google.android.katniss com.google.android.googlequicksearchbox; do
+      pm path "$pkg" 2>/dev/null | grep -q '^package:' || continue
+      for action in android.intent.action.SEARCH android.intent.action.WEB_SEARCH android.search.action.GLOBAL_SEARCH; do
+        if am start -W -a "$action" -p "$pkg" --es query "$query" 2>&1 | grep -q '^Status: ok'; then
+          echo BEAM_SEARCH_OK
+          exit 0
+        fi
+      done
+    done
+    if am start -W -a android.intent.action.VIEW -d "$url" 2>&1 | grep -q '^Status: ok'; then
+      echo BEAM_WEB_OK
+    fi
+    """
 }

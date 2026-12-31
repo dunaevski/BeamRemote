@@ -614,11 +614,44 @@ import ItsytvCore
 }
 
 enum InputPanel:String,Identifiable {
-    case voice,keyboard,stickVoice
+    case voice,keyboard,stickVoice,search
     var id:String {rawValue}
 }
 extension Home {
     func assistant(){
+        if console != nil || d.kind == .ya {openPanel(.voice);return}
+        if d.kind == .stick && !d.usesADB {nativeAssistant();return}
+        if d.kind == .projector && !d.projectorADB {warning="Для поиска Google подключите ADB проектора.";return}
+        if d.kind == .apple && !ready {warning="Подключите Apple TV.";return}
+        openPanel(.search)
+    }
+    func searchTV(_ text:String)async throws {
+        guard console==nil,let request=TVSearchRequest(text) else{throw BeamError.message("Проверьте длину запроса.")}
+        let device=d,token=epoch
+        if device.kind == .apple {
+            guard ready else{throw BeamError.message("Подключите Apple TV.")}
+            if !tv.keyboardFocused {
+                tv.launchApp(bundleID:"com.apple.TVSearch")
+                for _ in 0..<32 {
+                    try await Task.sleep(nanoseconds:150_000_000)
+                    guard token==epoch,inputPanel == .search else{throw CancellationError()}
+                    if tv.keyboardFocused {break}
+                }
+            }
+            guard tv.keyboardFocused else{
+                throw BeamError.message("Выберите поле поиска на Apple TV и нажмите «Вставить в поле».")
+            }
+            tv.resetTextInputState()
+            tv.updateRemoteText(request.query)
+        } else {
+            guard device.usesADB || device.projectorADB else{throw BeamError.message("Подключите ADB для поиска Google.")}
+            let client=try StickADB(device)
+            textClient?.cancel();textClient=client
+            defer {if textClient===client {textClient=nil}}
+            try await client.googleSearch(request)
+        }
+    }
+    func nativeAssistant(){
         if console != nil || d.kind == .ya {openPanel(.voice);return}
         let device=d,token=epoch
         switch device.kind {

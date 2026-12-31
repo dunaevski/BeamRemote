@@ -148,6 +148,10 @@ struct Console:View {
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
             setup=nil;general=false;settings=false;home.showLibrary=false;home.select(device.id)
         }
+        .onChange(of:home.d.host){_,_ in APKTransfer.shared.reset()}
+        .onChange(of:home.d.adbPort){_,_ in APKTransfer.shared.reset()}
+        .onChange(of:home.d.id){_,_ in APKTransfer.shared.reset()}
+        .onChange(of:home.consoleID){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.keyboardRequest){_,_ in
             if phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil && setup==nil {
                 home.openPanel(.keyboard)
@@ -180,11 +184,17 @@ struct Console:View {
         HStack(spacing:10){
             tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
             tool("playpause.fill","Пауза или продолжение"){press("play")}
-            tool("mic.fill",home.d.kind == .apple ? "Siri":"Голосовой поиск"){home.assistant()}
+            tool("mic.fill","Голосовой поиск"){home.assistant()}
                 .contextMenu{
                     Button{home.openPanel(.voice)}label:{Label("Голосовые команды Beam",systemImage:"waveform")}
-                    if home.d.kind == .apple {Text("С кнопки запускается Siri. Звук с iPhone не передаётся.")}
-                    if home.d.kind == .projector {Text("Для поиска нужен микрофон проектора или его пульта.")}
+                    if home.d.kind == .apple {
+                        Button{home.nativeAssistant()}label:{Label("Кнопка Siri",systemImage:"waveform.circle")}
+                        Text("Команда Siri не передаёт звук с iPhone.")
+                    } else if home.d.kind == .stick && home.d.usesADB {
+                        Button{home.nativeAssistant()}label:{Label("Передать звук на стик",systemImage:"mic.fill")}
+                    } else if home.d.kind == .projector {
+                        Button{home.nativeAssistant()}label:{Label("Помощник проектора",systemImage:"mic.fill")}
+                    }
                 }
         }
     }
@@ -448,15 +458,19 @@ struct Console:View {
     }
     private var strip:some View {
         VStack(alignment:.leading,spacing:4){
-            Button{home.showLibrary=true} label:{
-                HStack{
-                    Text("Приложения").font(.headline).foregroundStyle(Color.primary)
-                    Spacer()
-                    if home.loading{ProgressView()}
-                    Text("Все").font(.subheadline)
-                    Image(systemName:"chevron.right").font(.caption.bold())
-                }.frame(minHeight:44)
+            HStack(spacing:16){
+                Text("Приложения").font(.headline)
+                Spacer()
+                if home.loading {ProgressView()}
+                if home.d.kind == .stick || home.d.kind == .projector {APKButton(home:home,compact:true)}
+                Button{home.showLibrary=true}label:{
+                    HStack(spacing:4){
+                        Text("Все").font(.subheadline)
+                        Image(systemName:"chevron.right").font(.caption.bold())
+                    }.frame(minHeight:44)
+                }
             }
+            APKStatus(home:home)
             if home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil {
                 Button("Только недавние · подключить список"){settings=true}.font(.footnote)
             } else if home.d.usesADB {
@@ -581,7 +595,6 @@ struct Library:View {
     @Environment(\.dismiss) private var dismiss
     @State private var query=""
     @State private var manual=""
-    @State private var installTarget:Device?
     @GestureState private var drag:(id:String,dy:CGFloat)? = nil
     @ScaledMetric(relativeTo:.body) private var labelHeight:CGFloat=24
     private var rowHeight:CGFloat {max(66,labelHeight+12)}
@@ -649,7 +662,8 @@ struct Library:View {
                     if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
                     Button(home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil ? "Все приложения на ТВ":"Обновить список"){home.reload()}
                     if home.d.kind == .stick || home.d.kind == .projector {
-                        Button{installTarget=home.d}label:{Label("Установить APK",systemImage:"square.and.arrow.down")}
+                        APKButton(home:home)
+                        APKStatus(home:home)
                         TextField(home.d.kind == .stick ? "Пакет или ссылка https://":"Имя пакета",text:$manual)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                         Button("Открыть"){home.launch(Tile(manual,manual));dismiss()}.disabled(manual.isEmpty)
@@ -670,7 +684,6 @@ struct Library:View {
                     }
                 }
             }
-            .sheet(item:$installTarget){device in APKInstaller(home:home,device:device)}
             .searchable(text:$query).navigationTitle("Приложения")
             .toolbar{
                 ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}
@@ -770,29 +783,36 @@ struct SourceIcon:View {
     }
 }
 
-private struct APKInstaller:View {
-    @ObservedObject var home:Home
-    let device:Device
-    @Environment(\.dismiss) private var dismiss
-    @State private var picking=false
-    @State private var preparing=false
-    @State private var file:APKFile?
-    @State private var transfer:Task<Void,Never>?
-    @State private var client:StickADB?
-    @State private var progress=0.0
-    @State private var message=""
-    @State private var installed=false
-    @State private var confirming=false
-    private var sameDevice:Bool {
-        home.consoleID==nil && home.d.id==device.id && home.d.host==device.host && home.d.adbPort==device.adbPort
+@MainActor private final class APKTransfer:ObservableObject {
+    static let shared=APKTransfer()
+    private var home:Home {Home.shared}
+    @Published var device:Device?
+    @Published var preparing=false
+    @Published var file:APKFile?
+    private var transfer:Task<Void,Never>?
+    @Published private var client:StickADB?
+    @Published var progress=0.0
+    @Published var message=""
+    @Published var installed=false
+    var sending:Bool {client != nil}
+    var busy:Bool {preparing || sending}
+    var sameDevice:Bool {
+        guard let device else{return false}
+        return home.consoleID==nil && home.d.id==device.id && home.d.host==device.host && home.d.adbPort==device.adbPort
     }
-    private var enabled:Bool {device.usesADB || device.projectorADB}
-    private func choose(_ result:Swift.Result<URL,Error>){
+    func reset(){
+        if sending {cancel()}
+        file=nil;message="";device=nil
+    }
+    func choose(_ result:Swift.Result<URL,Error>,for device:Device){
+        guard !busy,device.id==home.d.id else{return}
+        self.device=device
+        file=nil;installed=false
         guard case let .success(url)=result else{
             if case let .failure(error)=result {message=error.localizedDescription}
             return
         }
-        preparing=true;message="";installed=false;file=nil
+        preparing=true;message=""
         Task {
             defer {preparing=false}
             do {
@@ -812,13 +832,13 @@ private struct APKInstaller:View {
             } catch {message=error.localizedDescription}
         }
     }
-    private func cancel(){
+    func cancel(){
         transfer?.cancel();client?.cancel()
         transfer=nil;client=nil
         message="Передача остановлена. Если APK уже получен, проверьте установку на устройстве."
     }
-    private func install(){
-        guard let file,sameDevice,client==nil else{return}
+    func install(){
+        guard let device,let file,sameDevice,client==nil else{return}
         let link:StickADB
         do {link=try StickADB(device)} catch {message=error.localizedDescription;return}
         client=link;progress=0;message=""
@@ -826,13 +846,13 @@ private struct APKInstaller:View {
             defer {if client===link {client=nil;transfer=nil}}
             do {
                 try Task.checkCancellation()
-                try await link.install(file){fraction in
+                try await link.install(file){[weak self] fraction in
                     Task { @MainActor in
-                        if client===link {progress=max(progress,fraction)}
+                        if let self,self.client===link {self.progress=max(self.progress,fraction)}
                     }
                 }
                 guard client===link,!Task.isCancelled else{return}
-                installed=true
+                installed=true;self.file=nil
                 message="Android подтвердил установку на «"+device.name+"»."
                 if sameDevice {home.reload()}
             } catch {
@@ -840,76 +860,75 @@ private struct APKInstaller:View {
             }
         }
     }
-    private var progressText:String {
+    var progressText:String {
         if progress>=1 {return "Ожидаю подтверждения Android…"}
         if progress<=0 {return "Подключаюсь по ADB…"}
         return "Передано \(Int(progress*100)) %"
     }
-    private var prompt:String {
-        let name=file?.name ?? ""
-        return "Установить «\(name)» на «\(device.name)»?"
-    }
-    private var fileSection:some View {
-        Section {
-            if let file {
-                Text(file.name).lineLimit(3)
-                Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file))
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-            if preparing {
-                ProgressView("Проверяю APK…")
-            } else if client==nil {
-                Button{picking=true}label:{
-                    Label(file==nil ? "Выбрать APK":"Выбрать другой APK",systemImage:"folder")
-                }
-                if file != nil && !installed {Button("Установить"){confirming=true}}
-            }
-        } header:{Text("Файл на iPhone")} footer:{
-            Text("Выбирайте одиночный APK из доверенного источника. Android может обновить уже установленное приложение. Наборы XAPK и APKS не поддерживаются.")
-        }
-    }
-    private var transferSection:some View {
-        Section{
-            ProgressView(value:progress)
-            Text(progressText)
-            Button("Остановить передачу"){cancel()}
-        } footer:{Text("Оставьте Beam открытым и проверьте, нет ли запроса на экране ТВ.")}
-    }
-    private var content:some View {
-        Form {
-            Section("Устройство"){
-                Label(device.name,systemImage:device.kind.symbol)
-                LabeledContent("IP",value:device.host)
-            }
-            if !enabled {
-                Text("Включите ADB в параметрах устройства и подтвердите доступ на экране ТВ.")
-            } else if !sameDevice {
-                Text("Устройство изменилось. Откройте установку заново.")
-            } else {
-                fileSection
-                if client != nil {transferSection}
-            }
-            if !message.isEmpty {
-                Text(message).foregroundStyle(installed ? Color.green:Color.primary)
-            }
-        }
-    }
+}
+
+@MainActor private struct APKButton:View {
+    @ObservedObject var home:Home
+    @ObservedObject private var job=APKTransfer.shared
+    @State private var picking=false
+    @State private var target:Device?
+    var compact=false
     var body:some View {
-        NavigationStack {
-            content.navigationTitle("Установка APK").navigationBarTitleDisplayMode(.inline)
-                .toolbar{
-                    ToolbarItem(placement:.confirmationAction){
-                        Button("Готово"){dismiss()}.disabled(client != nil)
+        Button {
+            guard home.d.usesADB || home.d.projectorADB else{
+                job.device=home.d;job.message="Включите ADB в параметрах устройства.";job.installed=false
+                return
+            }
+            target=home.d;picking=true
+        } label:{
+            Label(compact ? "APK":"Установить APK",systemImage:"square.and.arrow.down")
+                .font(compact ? .subheadline:.body).frame(minHeight:44)
+        }.buttonStyle(.borderless).accessibilityLabel("Установить APK")
+        .disabled(job.busy)
+        .fileImporter(isPresented:$picking,allowedContentTypes:[UTType.data]){result in
+            guard let target else{return}
+            if case .failure(let error)=result,(error as NSError).code==NSUserCancelledError {return}
+            job.choose(result,for:target)
+        }
+    }
+}
+
+@MainActor private struct APKStatus:View {
+    @ObservedObject var home:Home
+    @ObservedObject private var job=APKTransfer.shared
+    var body:some View {
+        if job.sameDevice {
+            VStack(alignment:.leading,spacing:8) {
+                if job.preparing {ProgressView("Проверяю APK…")}
+                if let file=job.file {
+                    Text(file.name).font(.subheadline.bold()).lineLimit(2)
+                    Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)+" · "+home.d.host)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if job.sending {
+                    ProgressView(value:job.progress)
+                    HStack{
+                        Text(job.progressText).font(.footnote)
+                        Spacer()
+                        Button("Остановить"){job.cancel()}.buttonStyle(.borderless)
+                    }
+                } else if job.file != nil {
+                    Text("Устанавливайте только доверенные APK. Существующее приложение может обновиться.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack{
+                        Button("Установить на «"+home.d.name+"»"){job.install()}.buttonStyle(.borderedProminent)
+                        Button("Отмена"){job.reset()}.buttonStyle(.borderless)
                     }
                 }
+                if !job.message.isEmpty {
+                    HStack{
+                        Text(job.message).font(.footnote).foregroundStyle(job.installed ? Color.green:Color.primary)
+                        Spacer()
+                        Button{job.reset()}label:{Image(systemName:"xmark.circle.fill")}
+                            .buttonStyle(.borderless).accessibilityLabel("Закрыть")
+                    }
+                }
+            }.padding(.vertical,4)
         }
-        .fileImporter(isPresented:$picking,allowedContentTypes:[UTType.data]){result in choose(result)}
-        .confirmationDialog(prompt,isPresented:$confirming,titleVisibility:.visible){
-            Button("Установить"){install()}
-            Button("Отмена",role:.cancel){}
-        } message:{Text("Устройство \(device.host). Существующая версия приложения может быть заменена.")}
-        .interactiveDismissDisabled(client != nil)
-        .onChange(of:sameDevice){_,valid in if !valid && client != nil {cancel()}}
-        .onDisappear{if client != nil {cancel()}}
     }
 }

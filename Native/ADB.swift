@@ -205,6 +205,13 @@ final class StickADB {
             throw BeamError.message("Проектор отклонил команду ADB")
         }
     }
+    func googleSearch(_ request:TVSearchRequest)async throws {
+        let reply=try await execute(TVSearchRequest.script,input:request.input)
+        let lines=reply.split(whereSeparator:{$0.isNewline})
+        guard lines.contains("BEAM_SEARCH_OK") || lines.contains("BEAM_WEB_OK") else{
+            throw BeamError.message("Android не открыл Google. Проверьте, установлен ли Google Поиск или браузер на устройстве.")
+        }
+    }
     func keyboardVisible()async throws->Bool {
         guard projectorMode else{throw Self.invalid}
         let result=try await execute(ProjectorInput.visibility)

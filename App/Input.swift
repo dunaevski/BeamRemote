@@ -116,6 +116,11 @@ struct InputSheet:View {
         let device=home.d.id,console=home.consoleID
         speech.start{text in
             guard home.d.id==device,home.consoleID==console else{return}
+            if panel == .search && !typing {
+                draft=text
+                submitSearch()
+                return
+            }
             let action:SpokenAction=typing ? .dictate(text):.parse(text)
             if case .dictate(let value)=action {
                 guard console==nil else{error="Скажите «тише», «громче» или «проектор».";return}
@@ -130,6 +135,24 @@ struct InputSheet:View {
     @State private var submission:Task<Void,Never>?
     private func close(){
         focused=false;submission?.cancel();speech.stop();home.closeInput()
+    }
+    private func submitSearch(){
+        guard !sending,!draft.isEmpty else{return}
+        let device=home.d.id,text=draft
+        sending=true;error=""
+        submission=Task {
+            defer {sending=false}
+            guard !Task.isCancelled,device==home.d.id else{return}
+            do {
+                try await home.searchTV(text)
+                guard !Task.isCancelled,device==home.d.id else{return}
+                close()
+            } catch {
+                guard !Task.isCancelled else{return}
+                self.error=error.localizedDescription
+                typing=true
+            }
+        }
     }
     private func send(){
         guard !draft.isEmpty,!sending,!speech.active else{return}
@@ -146,7 +169,13 @@ struct InputSheet:View {
             catch {self.error=error.localizedDescription}
         }
     }
+    private var submitLabel:String {
+        if sending {return "Отправка…"}
+        if panel == .search {return home.d.kind == .apple ? "Вставить в поле":"Искать в Google"}
+        return "Отправить"
+    }
     private var hint:String {
+        if panel == .search && home.d.kind != .apple {return "Запрос передаётся на ТВ через ADB."}
         switch home.d.kind {
         case .projector:return "Откройте поле ввода. Кириллица и знак процента заменят содержимое буфера обмена проектора. Не вводите пароли."
         case .ya:return "Нужны Beam TV 3.0 и Android 13 или новее. Выберите текстовое поле на ТВ."
@@ -157,7 +186,10 @@ struct InputSheet:View {
         NavigationStack {
             ScrollView {
                 VStack(spacing:16){
-                    if speech.active || !typing {
+                    if panel == .search && sending {
+                        ProgressView("Открываю поиск…")
+                        Text(draft).font(.headline)
+                    } else if speech.active || !typing {
                         Button{if speech.active {speech.finish()} else {listen()}}label:{
                             Image(systemName:speech.active ? "stop.fill":"mic.fill")
                                 .font(.largeTitle).foregroundStyle(.white).frame(width:76,height:76)
@@ -165,7 +197,10 @@ struct InputSheet:View {
                         }.accessibilityLabel(speech.active ? "Завершить запись":"Начать запись")
                         Text(speech.transcript.isEmpty ? (speech.active ? "Слушаю…":"Голосовая команда"):speech.transcript)
                             .font(.title3.weight(.medium))
-                        if !typing {
+                        if panel == .search {
+                            Text(home.d.kind == .apple ? "Скажите, что найти на Apple TV. iPhone передаст распознанный текст в поле поиска.":"Скажите, что найти в Google. Запрос откроется на ТВ в приложении Google или в браузере.")
+                                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        } else if !typing {
                             Text(home.console==nil ? "«Пауза», «громче», «открой YouTube», «найди Интерстеллар»":"«Тише», «громче», «проектор»")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
@@ -177,8 +212,11 @@ struct InputSheet:View {
                             Button{listen()}label:{Image(systemName:"mic.fill").font(.title2).frame(width:44,height:44)}
                                 .accessibilityLabel("Диктовать текст")
                         }
-                        Button{send()}label:{
-                            Label(sending ? "Отправка…":"Отправить",systemImage:"paperplane.fill").frame(maxWidth:.infinity)
+                        Button{
+                            if panel == .search && home.d.kind != .apple {submitSearch()}
+                            else {send()}
+                        }label:{
+                            Label(submitLabel,systemImage:"paperplane.fill").frame(maxWidth:.infinity)
                         }.buttonStyle(.borderedProminent).controlSize(.large)
                             .disabled(sending || draft.isEmpty || draft.utf8.count>512)
                         Text(draft.utf8.count>512 ? "Сократите текст до 512 байт.":hint).font(.footnote).foregroundStyle(.secondary)
@@ -206,7 +244,7 @@ struct InputSheet:View {
             }
         }
         .task{
-            if panel == .voice {listen()}
+            if panel == .voice || panel == .search {listen()}
             else {typing=true;await Task.yield();if !Task.isCancelled {focused=true}}
         }
         .onChange(of:phase){_,value in if value == .background {speech.stop();dismiss()}}

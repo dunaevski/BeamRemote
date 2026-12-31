@@ -217,14 +217,14 @@ import ItsytvCore
                     self.ready=self.tv.connectionStatus == .connected
                     switch self.tv.connectionStatus {
                     case .disconnected:
-                        self.status="Выберите Apple TV в настройках"
+                        self.status="Выберите Apple TV в параметрах устройства"
                         if !attempt,let item=self.appleDevices.first(where:{$0.id==self.d.appleID}){
                             attempt=true;self.tv.connect(to:item)
                         }
                     case .connecting:self.status="Подключение…"
                     case .localNetworkDenied:self.status="Разрешите локальную сеть"
                     case .error(let error):self.status=error
-                    case .pairing:self.status="Введите PIN в настройках"
+                    case .pairing:self.status="Введите PIN в параметрах устройства"
                     case .connected:
                         self.status="Подключено"
                         if self.wakeAfterSwitch==self.d.id {

@@ -441,7 +441,7 @@ struct Console:View {
                 LazyHStack(spacing:12){
                     ForEach(home.visibleTiles){tile in
                         Button {home.launch(tile)} label:{
-                            AppArt(device:home.d,tile:tile,width:46)
+                            AppArt(device:home.d,tile:tile,width:69)
                         }.buttonStyle(.plain).accessibilityLabel(tile.name)
                         .contextMenu{
                             Button{withAnimation{home.toggleVisibility(tile)}}label:{Label("Скрыть с пульта",systemImage:"eye.slash")}
@@ -457,7 +457,7 @@ private enum AppThumbnail {
     static func thumbnail(_ data:Data)->UIImage? {
         guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
         let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:192]
+            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:256]
         guard let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
         let w=cg.width,h=cg.height
         guard let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
@@ -484,7 +484,7 @@ struct AppArt:View {
     let device:Device
     let tile:Tile
     let width:CGFloat
-    init(device:Device,tile:Tile,width:CGFloat=36){
+    init(device:Device,tile:Tile,width:CGFloat=54){
         self.device=device;self.tile=tile;self.width=width
     }
     @ObservedObject private var imageSource=Home.shared
@@ -546,8 +546,40 @@ struct Library:View {
     @Environment(\.dismiss) private var dismiss
     @State private var query=""
     @State private var manual=""
-    private func appRow(_ tile:Tile)->some View {
-        HStack(spacing:6){
+    @GestureState private var drag:(id:String,dy:CGFloat)? = nil
+    @ScaledMetric(relativeTo:.body) private var labelHeight:CGFloat=24
+    private var rowHeight:CGFloat {max(66,labelHeight+12)}
+    private func destination(_ i:Int,_ dy:CGFloat,_ count:Int)->Int {
+        min(count-1,max(0,i+Int((dy/rowHeight).rounded())))
+    }
+    private func move(_ from:Int,_ to:Int,_ rows:[Tile]){
+        guard rows.indices.contains(to),from != to else{return}
+        withAnimation(.snappy){home.reorder(IndexSet(integer:from),to>from ? to+1:to,rows:rows)}
+    }
+    private func grip(_ tile:Tile,_ index:Int,_ rows:[Tile])->some View {
+        Image(systemName:"line.3.horizontal")
+            .font(.body.weight(.medium)).foregroundStyle(.secondary)
+            .frame(width:44,height:rowHeight).contentShape(Rectangle())
+            .highPriorityGesture(DragGesture(minimumDistance:2,coordinateSpace:.global)
+                .updating($drag){gesture,state,_ in state=(tile.id,gesture.translation.height)}
+                .onEnded{gesture in
+                    move(index,destination(index,gesture.translation.height,rows.count),rows)
+                })
+            .accessibilityLabel("Позиция "+tile.name)
+            .accessibilityAdjustableAction{direction in
+                switch direction {
+                case .increment:move(index,index+1,rows)
+                case .decrement:move(index,index-1,rows)
+                @unknown default:break
+                }
+            }
+    }
+    private func appRow(_ tile:Tile,_ rows:[Tile]=[])->some View {
+        let index=rows.firstIndex{$0.id==tile.id}
+        let start=rows.firstIndex{$0.id==drag?.id}
+        let target=start.map{destination($0,drag?.dy ?? 0,rows.count)}
+        return HStack(spacing:6){
+            if let index {grip(tile,index,rows)}
             Button {home.launch(tile);dismiss()} label:{
                 HStack{
                     AppArt(device:home.d,tile:tile)
@@ -561,7 +593,15 @@ struct Library:View {
                     .frame(width:44,height:44)
             }.buttonStyle(.borderless)
             .accessibilityLabel(home.d.isHidden(tile.id) ? "Показать на пульте":"Скрыть с пульта")
-        }.contentShape(Rectangle()).environment(\.layoutDirection,.leftToRight)
+        }
+        .frame(height:rowHeight).contentShape(Rectangle())
+        .listRowInsets(EdgeInsets(top:0,leading:index==nil ? 16:4,bottom:0,trailing:8))
+        .listRowBackground(drag?.id==tile.id ? Color.accentColor.opacity(0.12):Color(uiColor:.secondarySystemGroupedBackground))
+        .overlay(alignment:(target ?? 0)<(start ?? 0) ? .top:.bottom){
+            if let index,index==target,index != start {
+                Capsule().fill(Color.accentColor).frame(height:3)
+            }
+        }
     }
     var body:some View {
         let matches=home.tiles.filter{query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)}
@@ -580,22 +620,19 @@ struct Library:View {
                     if home.d.kind == .stick {
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
                     }
-                }.environment(\.layoutDirection,.leftToRight)
+                }
                 if !rows.isEmpty {
-                    Section {
-                        ForEach(rows){tile in appRow(tile)}
+                    Section("На пульте") {
+                        ForEach(rows){tile in appRow(tile,rows)}
                             .onMove{from,to in home.reorder(from,to,rows:rows)}
-                    } header:{Text("На пульте").frame(maxWidth:.infinity,alignment:.leading).environment(\.layoutDirection,.leftToRight)}
+                    }
                 }
                 if !hidden.isEmpty {
-                    Section {
+                    Section("Скрыто") {
                         ForEach(hidden){tile in appRow(tile).moveDisabled(true)}
-                    } header:{Text("Скрыто").frame(maxWidth:.infinity,alignment:.leading).environment(\.layoutDirection,.leftToRight)}
+                    }
                 }
             }
-            // Mirror only the list chrome to keep the system reorder grip on the left.
-            .environment(\.layoutDirection,.rightToLeft)
-            .environment(\.editMode,.constant(.active))
             .searchable(text:$query).navigationTitle("Приложения")
             .toolbar{
                 ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}

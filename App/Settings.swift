@@ -6,32 +6,17 @@ struct RemoteSettings:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
     @State private var draft:Device?
-    @State private var projector:Device?
-    @State private var pairing=false
-    @State private var pin=""
     @State private var library=false
     var body:some View {
         NavigationStack {
             List {
-                if let p=home.settingsProjector {
-                    Section {
-                        Button{projector=p}label:{
-                            HStack{
-                                Label("ADB проектора",systemImage:"videoprojector")
-                                Spacer()
-                                Text(p.projectorADB ? "Настроено":"Подключить").font(.subheadline)
-                                Image(systemName:"chevron.right").font(.caption)
-                            }
-                        }
-                    } footer:{Text("Для HDMI 3 и удержания кнопок «Домой» и «Меню»")}
-                }
                 Section("Подключение"){
                     Button{draft=home.d}label:{
                         HStack{
                             SourceIcon(kind:home.d.kind)
                             VStack(alignment:.leading,spacing:4){
                                 Text("Параметры устройства").font(.headline)
-                                Text(home.room.name+" · "+(home.d.host.isEmpty ? "Настроить":home.d.host))
+                                Text(home.d.host.isEmpty ? home.room.name : home.room.name+" · "+home.d.host)
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -45,24 +30,6 @@ struct RemoteSettings:View {
                         Button{home.connect()}label:{Image(systemName:"arrow.clockwise").frame(width:44,height:44)}
                             .buttonStyle(.borderless).accessibilityLabel("Подключить заново")
                     }
-                    if home.d.kind == .stick {
-                        if home.d.usesADB {
-                            if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote)}
-                            Button("Обновить список по ADB"){home.reload()}.disabled(home.loading)
-                        }
-                        Button{pin="";pairing=true;home.connect(pair:true)}label:{Label("Сопрячь пульт со стиком",systemImage:"link")}
-                    }
-                    if home.d.kind == .apple {
-                        DisclosureGroup("Найти Apple TV",isExpanded:$pairing){
-                            ForEach(home.appleDevices){tv in Button(tv.name){home.apple(tv)}}
-                            if home.appleDevices.isEmpty {Text("Поиск Apple TV в локальной сети…").font(.footnote)}
-                        }
-                    }
-                    if (home.d.kind == .stick && pairing) || home.applePairing {
-                        TextField("Код с экрана ТВ",text:$pin).keyboardType(.asciiCapable).autocorrectionDisabled().textInputAutocapitalization(.characters)
-                        Button("Отправить код"){home.pin(pin);pin="";pairing=false}
-                            .disabled(home.d.kind == .apple ? (pin.count != 4 || !pin.allSatisfy{$0.isNumber}):(pin.utf8.count != 6 || !pin.allSatisfy{$0.isHexDigit}))
-                    }
                 }
                 Section("Персонализация"){
                     NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
@@ -70,9 +37,7 @@ struct RemoteSettings:View {
                 }
             }
             .navigationTitle(home.d.name)
-            .onChange(of:home.d.id){_,_ in pairing=false;pin=""}
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
-            .sheet(item:$projector){p in ProjectorSetup(home:home,device:p)}
             .sheet(isPresented:$library){Library(home:home)}
             .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
         }
@@ -191,14 +156,88 @@ struct DeviceEditor:View {
     @State private var error=""
     @State private var deleting=false
     @State private var forget=false
+    @State private var projector:Device?
+    @State private var pairing=false
+    @State private var pin=""
+    @State private var originalHost:String?
+    @State private var choosingApple=false
     @Environment(\.dismiss) var dismiss
     var index:Int { home.house.rooms.firstIndex{$0.devices.contains{ $0.id==value.id }} ?? home.house.rooms.firstIndex{$0.id==home.room.id} ?? 0 }
     var room:Room { home.house.rooms[index] }
     var exists:Bool {room.devices.contains{$0.id==value.id}}
+    private var active:Bool {exists && home.d.id==value.id}
+    private var sameHost:Bool {active && validIP(value.host) && value.host==home.d.host}
+    private var pinEntry:some View {
+        Group {
+            TextField("Код с экрана ТВ",text:$pin)
+                .keyboardType(value.kind == .apple ? .numberPad:.asciiCapable)
+                .textInputAutocapitalization(.characters).autocorrectionDisabled()
+            Button("Отправить код"){home.pin(pin);pin="";pairing=false}
+                .disabled(value.kind == .apple ? (pin.count != 4 || !pin.allSatisfy{$0.isNumber}):(pin.utf8.count != 6 || !pin.allSatisfy{$0.isHexDigit}))
+        }
+    }
+    private var appleConnection:some View {
+        Section {
+            Text(home.status).foregroundStyle(.secondary)
+            if home.applePairing {
+                pinEntry
+            } else if choosingApple || !home.ready {
+                ForEach(home.appleDevices){tv in
+                    Button(tv.name){
+                        value.appleID=tv.id
+                        pin="";choosingApple=false
+                        home.apple(tv)
+                    }
+                }
+                if home.appleDevices.isEmpty {ProgressView("Поиск в локальной сети")}
+                if choosingApple {Button("Отменить выбор"){choosingApple=false}}
+            } else {
+                Button("Сменить Apple TV"){choosingApple=true}
+            }
+        } header:{Label("Сопряжение",systemImage:"appletv")} footer:{
+            if home.applePairing {Text("Введите четыре цифры с экрана Apple TV.")}
+            else if choosingApple || !home.ready {Text("Выберите приставку в той же сети Wi-Fi. Код появится на телевизоре.")}
+            else {Text("Beam подключается к этой приставке автоматически.")}
+        }
+    }
+    private var stickConnection:some View {
+        Section {
+            if sameHost {
+                Text(home.status).foregroundStyle(.secondary)
+                Button(home.ready ? "Сопрячь заново":"Сопрячь пульт"){
+                    pin="";pairing=true;home.connect(pair:true)
+                }
+                if pairing {pinEntry}
+            } else {Text("Укажите IP стика и сохраните его перед сопряжением.")}
+        } header:{Label("Сопряжение пульта",systemImage:"appletvremote.gen4")} footer:{
+            Text("Для кнопок и тачпада нужен шестизначный код с экрана стика.")
+        }
+    }
+    private var projectorConnection:some View {
+        Section {
+            Button{originalHost=home.d.host;projector=value}label:{
+                HStack{
+                    Label("ADB проектора",systemImage:"network")
+                    Spacer()
+                    Text(value.projectorADB ? "Настроено":"Подключить").font(.subheadline)
+                    Image(systemName:"chevron.right").font(.caption)
+                }
+            }
+        } header:{Text("Команды проектора")} footer:{
+            Text("ADB нужен для прямого переключения HDMI 3 и удержания кнопок «Домой» и «Меню».")
+        }
+    }
+    private func syncProjector(){
+        guard let saved=room.devices.first(where:{$0.id==value.id}) else{return}
+        value.adbPort=saved.adbPort
+        value.useAppSwitch=saved.useAppSwitch
+        value.preferProjectivyHDMI3=saved.preferProjectivyHDMI3
+        if let original=originalHost,original != saved.host {value.host=saved.host;value.service=saved.service}
+    }
     var body:some View {
         NavigationStack{
             Form{
-                Section(room.name){
+                Section {
                     TextField("Название",text:$value.name)
                     if value.kind != .apple && value.kind != .console {
                         TextField("Локальный IPv4",text:$value.host).keyboardType(.numbersAndPunctuation)
@@ -209,25 +248,33 @@ struct DeviceEditor:View {
                             }
                         }
                     }
-                    if value.kind == .apple {Text("Сохраните устройство и выберите Apple TV в списке обнаруженных устройств.").font(.footnote)}
+                } header:{Label("Устройство",systemImage:value.kind.symbol)} footer:{
+                    Text("Комната «"+room.name+"». Название отображается в пульте и виджетах.")
                 }
+                if active && value.kind == .projector {projectorConnection}
+                if active && value.kind == .apple {appleConnection}
                 if value.kind == .stick {
+                    stickConnection
                     Section {
-                        Toggle("Приложения через ADB",isOn:Binding(
+                        Toggle("Подключить по ADB",isOn:Binding(
                             get:{value.usesADB},
                             set:{on in
                                 value.adbPort=on ? 5555:nil
                                 port=on ? "5555":""
                             }))
                         if value.usesADB {
-                            Text("Для чтения иконок Beam временно запускает BeamCatalog через ADB без установки APK. После завершения файл удаляется.").font(.footnote).foregroundStyle(.secondary)
                             HStack{
                                 Text("Порт")
                                 TextField("5555",text:$port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
                             }
+                            if sameHost && home.d.usesADB && port==String(home.d.adbPort ?? 0) {
+                                Button{home.reload()}label:{Label("Обновить список и иконки",systemImage:"arrow.clockwise")}
+                                    .disabled(home.loading)
+                                if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote).foregroundStyle(.secondary)}
+                            }
                         }
-                    } header:{Text("TV Stick без APK")} footer:{
-                        Text("Включите сетевую отладку на стике, сохраните и подтвердите ключ Beam на телевизоре. Только классический ADB в доверенной сети. Порт сопряжения по коду не поддерживается.")
+                    } header:{Label("Приложения и иконки",systemImage:"square.grid.2x2")} footer:{
+                        Text("Включите сетевую отладку на стике и подтвердите доступ. Через ADB Beam автоматически загружает названия и иконки с помощью временной утилиты BeamCatalog без установки APK.")
                     }.onAppear{if port.isEmpty,let n=value.adbPort {port=String(n)}}
                 }
                 if value.helper && !value.usesADB {
@@ -235,11 +282,11 @@ struct DeviceEditor:View {
                         SecureField("Код из Beam TV",text:$code).textInputAutocapitalization(.characters).autocorrectionDisabled()
                         if (try? Vault.read(value.id.uuidString)) != nil {Toggle("Удалить сохранённый код",isOn:$forget)}
                     } header:{Text("Beam TV")} footer:{
-                        Text("Откройте Beam TV на телевизоре и введите 32 символа. Для стика это дополнение к обычному сопряжению, для Яндекс ТВ — основной способ подключения.")
+                        Text(value.kind == .stick ? "Необязательно. Код из Beam TV позволяет получать приложения без ADB." : "Откройте Beam TV на телевизоре и введите код из 32 символов для управления.")
                     }
                 }
                 if value.kind != .projector {
-                    Section("Вход проектора"){
+                    Section {
                         Picker("Проектор",selection:$value.receiver){
                             Text("Независимо").tag(nil as UUID?)
                             ForEach(room.devices.filter{$0.kind == .projector}){d in Text(d.name).tag(Optional(d.id))}
@@ -247,6 +294,8 @@ struct DeviceEditor:View {
                         if value.receiver != nil {
                             Picker("HDMI",selection:$value.input){ForEach(1...3,id:\.self){n in Text("HDMI \(n)").tag(n)}}
                         }
+                    } header:{Label("Вход проектора",systemImage:"cable.connector")} footer:{
+                        Text("При выборе устройства Beam переключит проектор на указанный HDMI.")
                     }.onChange(of:value.receiver){_,id in value.input=id==nil ? 0:max(1,value.input)}
                 }
                 if !error.isEmpty {Text(error).foregroundStyle(.red)}
@@ -264,6 +313,8 @@ struct DeviceEditor:View {
                     home.house=h;home.connect();dismiss()
                 }
             }
+            .sheet(item:$projector,onDismiss:syncProjector){p in ProjectorSetup(home:home,device:p)}
+            .onChange(of:home.ready){_,ready in if ready {pairing=false;pin=""}}
             .navigationTitle(value.kind.title).navigationBarTitleDisplayMode(.inline)
             .toolbar{
                 ToolbarItem(placement:.cancellationAction){Button("Отмена"){dismiss()}}
@@ -283,7 +334,13 @@ struct DeviceEditor:View {
             value.adbPort=number
         }
         var h=home.house
-        if exists {h.edit(value.id){$0=value}} else {h.rooms[index].devices.append(value)}
+        if exists {
+            h.edit(value.id){current in
+                let recent=current.recent
+                current=value
+                current.recent=recent
+            }
+        } else {h.rooms[index].devices.append(value)}
         guard h.valid else {error="Этот HDMI уже занят. Выберите другой вход.";return}
         do {
             if !value.usesADB && !code.isEmpty {
@@ -293,7 +350,11 @@ struct DeviceEditor:View {
         } catch {self.error=error.localizedDescription;return}
         let previous=room.devices.first{$0.id==value.id}
         home.house=h
-        if value.kind != .console {home.select(value.id)}
+        if value.kind != .console {
+            if previous?.id != home.d.id || previous?.host != value.host || previous?.adbPort != value.adbPort || !code.isEmpty || forget {
+                home.select(value.id)
+            } else {home.snapshot(home.ready)}
+        }
         else if home.consoleID==value.id {
             if previous?.input != value.input || previous?.receiver != value.receiver {home.input(value.id)}
             else {home.snapshot(home.ready)}

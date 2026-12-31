@@ -36,7 +36,14 @@ struct BeamAction:AppIntent {
     @MainActor func perform()async throws->some IntentResult {
         #if !WIDGET
         let home=Home.shared
-        if target=="none",["volumeup","volumedown","play"].contains(action) {
+        if action=="keyboard" || action=="voice" {
+            if target != "none" {
+                guard let r=home.house.rooms.first(where:{$0.id.uuidString==room}),
+                      let device=r.active,device.id.uuidString==target else{return .result()}
+                if home.d.id != device.id {home.select(device.id)}
+            }
+            home.openPanel(action=="voice" ? .voice:.keyboard)
+        } else if target=="none",["volumeup","volumedown","play"].contains(action) {
             let device=home.d
             if !home.ready {home.connect()}
             for _ in 0..<24 {
@@ -44,9 +51,7 @@ struct BeamAction:AppIntent {
                 try await Task.sleep(nanoseconds:250_000_000)
             }
             guard home.d.id==device.id else{return .result()}
-            if action=="play" && device.kind == .projector {
-                home.warning="У проектора нет команды паузы. Выберите пульт источника HDMI."
-            } else {home.press(action)}
+            home.press(action)
         } else if let roomID=UUID(uuidString:room),let r=home.house.rooms.first(where:{$0.id==roomID}),let device=r.active,device.id.uuidString==target {
             if home.d.id != device.id || !home.ready {home.select(device.id)}
             if action=="source",let id=UUID(uuidString:value),home.sources.contains(where:{$0.id==id}){home.input(id)}

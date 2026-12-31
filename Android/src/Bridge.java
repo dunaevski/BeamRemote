@@ -160,6 +160,8 @@ public final class Bridge extends Service {
         }else if(cmd.equals("volumeup")||cmd.equals("volumedown")){
             if(a.isVolumeFixed())r.put("error","На ТВ фиксированная громкость");
             else a.adjustStreamVolume(3,cmd.equals("volumeup")?1:-1,AudioManager.FLAG_SHOW_UI);
+        }else if(cmd.equals("text")){
+            if(keys==null || !keys.typeText(pkg))r.put("error","Нужны Android 13+, служба Beam TV и открытое поле ввода");
         }else if(cmd.equals("play")){
             for(int i=0;i<2;i++)a.dispatchMediaKeyEvent(new KeyEvent(i,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         }else if(!cmd.equals("status")&&(keys==null||!keys.press(cmd)))r.put("error","Кнопка недоступна. Проверьте службу Beam TV и версию Android.");

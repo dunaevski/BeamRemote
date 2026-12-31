@@ -89,11 +89,17 @@ final class Stick {
     private var generation = 0
     private var notify: (String)->Void = { _ in }
 
+    var onKeyboard:(()->Void)?
+    private var ime=StickIME()
+    func typeText(_ value:String,_ ip:String)->Bool {
+        guard connected(ip),let remote else{return false}
+        remote.send(ime.frame(value));return true
+    }
     var onState: ((String,String?,Int?,Int?) -> Void)?
     func stop() {
         generation += 1
         remote?.disconnect(); pairing?.disconnect(); ready=false; waiting=false
-        notify = { _ in }; onState=nil
+        notify = { _ in }; onState=nil;onKeyboard=nil
     }
     func connected(_ ip:String) -> Bool { ready && ip == host }
     func start(_ ip:String,_ pair:Bool,_ update:@escaping (String)->Void) {
@@ -120,7 +126,16 @@ final class Stick {
         }
         let connection = RemoteManager(tls,CommandNetwork.DeviceInfo("Beam","iPhone","1.0","Beam","235"))
         remote = connection
+        ime=StickIME()
         let stream = TVUpdates()
+        stream.onIME={ [weak self] value in
+            DispatchQueue.main.async {
+                guard let self,self.generation==attempt else{return}
+                let show=value.showCount != self.ime.showCount
+                self.ime=value
+                if show {self.onKeyboard?()}
+            }
+        }
         connection.receiveData = { [weak self] data,_ in
             guard let bytes = data else { return }
             stream.append(bytes) { package, level, maximum in
@@ -186,6 +201,8 @@ final class Stick {
 // Android TV Remote v2 sends length-prefixed messages. A TCP read can
 // include multiple frames or only the first bytes of a message.
 final class TVUpdates {
+    var onIME:((StickIME)->Void)?
+    private var ime=StickIME()
     private var buffer = [UInt8]()
     func append(_ bytes:Data, report:(String?,Int?,Int?)->Void) {
         buffer.append(contentsOf:bytes)
@@ -206,6 +223,8 @@ final class TVUpdates {
             let frame = Array(buffer.prefix(end))
             buffer.removeFirst(end)
             guard length >= 2 else { continue }
+            ime.receive(frame.dropFirst(count))
+            onIME?(ime)
             if let name=RemotePackage.decode(frame.dropFirst(count)) {
                 report(name,nil,nil)
             } else if count == 1, frame[1] == 146 && frame[2] == 3,

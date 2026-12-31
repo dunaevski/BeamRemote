@@ -41,11 +41,13 @@ struct Dashboard:View {
                     } else {Text("Через Beam").font(.caption).foregroundStyle(.secondary)}
                     if s.target != nil || Snapshot.rooms.isEmpty {
                         HStack(spacing:4){
+                            if family != .systemSmall && (s.canPlay || s.target==nil) {quick("keyboard","keyboard","Клавиатура")}
                             quick("volumedown","minus","Тише")
                             if s.canPlay || s.target==nil {
                                 quick("play",s.playing.map{$0 ? "pause.fill":"play.fill"} ?? "playpause.fill","Пауза или воспроизведение")
                             } else {quick("home","house.fill","Домой")}
                             quick("volumeup","plus","Громче")
+                            if family != .systemSmall {quick("voice","mic.fill","Голосовая команда")}
                         }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                         if family == .systemLarge && s.target != nil {
                             if !s.sources.isEmpty {
@@ -96,9 +98,29 @@ struct PlaybackControl:ControlWidget {
         }.displayName("Воспроизведение Beam")
     }
 }
+@available(iOSApplicationExtension 18.0, *)
+struct VoiceControl:ControlWidget {
+    var body:some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind:"BeamVoice"){
+            ControlWidgetButton(action:BeamAction(.empty,"voice")){
+                Label("Голосовая команда",systemImage:"mic.fill")
+            }
+        }.displayName("Микрофон Beam")
+    }
+}
+@available(iOSApplicationExtension 18.0, *)
+struct KeyboardControl:ControlWidget {
+    var body:some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind:"BeamKeyboard"){
+            ControlWidgetButton(action:BeamAction(.empty,"keyboard")){
+                Label("Клавиатура",systemImage:"keyboard")
+            }
+        }.displayName("Клавиатура Beam")
+    }
+}
 @main struct BeamWidgets:WidgetBundle {
     var body:some Widget {
         RemoteWidget()
-        if #available(iOSApplicationExtension 18.0, *) {RemoteControl();PlaybackControl()}
+        if #available(iOSApplicationExtension 18.0, *) {RemoteControl();PlaybackControl();VoiceControl();KeyboardControl()}
     }
 }

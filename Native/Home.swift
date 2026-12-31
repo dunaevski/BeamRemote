@@ -36,6 +36,9 @@ import ItsytvCore
     @Published var appleDevices=[AppleTVDevice]()
     @Published var applePairing=false
     @Published var showLibrary=false
+    @Published var inputPanel:InputPanel?
+    @Published var keyboardRequest=UUID()
+    private var keyboardFocused=false
     @Published var sourceNotice=""
     private var wakeAfterSwitch:UUID?
     private var projectorClient:StickADB?
@@ -137,7 +140,7 @@ import ItsytvCore
             }
             let game=r.id==room.id ? console:nil
             if game != nil {shortcuts=[]}
-            var s=Snapshot(id:r.id,name:r.name,device:game?.name ?? device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:device.kind != .projector,target:device.id)
+            var s=Snapshot(id:r.id,name:r.name,device:game?.name ?? device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:game==nil,target:device.id)
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
@@ -163,7 +166,7 @@ import ItsytvCore
         epoch += 1; timer?.cancel();timer=nil;commandQueue?.cancel();commandQueue=nil
         adb?.cancel();adb=nil;adbStatus="";components=[:];appImages=[:];artRevision=""
         Stick.shared.stop();tv.disconnect();tv.stopScanning();finder.stop()
-        applePairing=false;ready=false;loading=false
+        keyboardFocused=false;applePairing=false;ready=false;loading=false
     }
     func connect(pair:Bool=false){
         disconnect()
@@ -182,6 +185,10 @@ import ItsytvCore
         case .projector:
             project("list");readVolume()
         case .stick:
+            Stick.shared.onKeyboard={ [weak self] in
+                guard let self,token==self.epoch else{return}
+                self.keyboardRequest=UUID()
+            }
             Stick.shared.onState = { [weak self] host,pkg,n,maxLevel in
                 guard let self,token==self.epoch,host==self.d.host else{return}
                 if let n,let maxLevel {self.volume="\(n)/\(maxLevel)"}
@@ -212,6 +219,8 @@ import ItsytvCore
             while !Task.isCancelled {
                 guard let self,self.epoch==token else{return}
                 if self.d.kind == .apple {
+                    if self.tv.keyboardFocused && !self.keyboardFocused {self.keyboardRequest=UUID()}
+                    self.keyboardFocused=self.tv.keyboardFocused
                     self.appleDevices=self.tv.discoveredDevices
                     self.applePairing=self.tv.connectionStatus == .pairing
                     self.ready=self.tv.connectionStatus == .connected
@@ -454,7 +463,18 @@ import ItsytvCore
             guard d.kind == .stick else{return}
         }
         switch d.kind {
-        case .projector:project(cmd)
+        case .projector:
+            guard cmd=="play" else{project(cmd);return}
+            guard console==nil else{return}
+            let device=d,token=epoch
+            Task {
+                if device.projectorADB {
+                    do {try await StickADB(device).projector(.playback);return}
+                    catch {guard token==epoch else{return}}
+                }
+                let ok=await ProjectorKey.send(85,host:device.host,hold:false)
+                if !ok && epoch==token {sourceNotice="Пауза недоступна. Проверьте ADB проектора."}
+            }
         case .ya:helper(cmd)
         case .stick:
             if !Stick.shared.send(cmd,d.host){status="Подключите стик";ready=false}
@@ -538,6 +558,56 @@ import ItsytvCore
             else {press("market://details?id="+item.id)}
         case .ya:helper("launch",item.id)
         default:break
+        }
+    }
+}
+
+enum InputPanel:String,Identifiable {
+    case voice,keyboard
+    var id:String {rawValue}
+}
+extension Home {
+    func openPanel(_ panel:InputPanel){
+        guard console==nil || panel == .voice else{return}
+        inputPanel=panel
+    }
+    func typeText(_ text:String)async throws {
+        guard console==nil,(1...512).contains(text.utf8.count) else{throw BeamError.message("Введите до 512 байт текста.")}
+        let device=d
+        switch device.kind {
+        case .apple:
+            guard ready else{throw BeamError.message("Подключите Apple TV.")}
+            tv.resetTextInputState()
+            tv.updateRemoteText(text)
+        case .stick:
+            guard Stick.shared.typeText(text,device.host) else{throw BeamError.message("Подключите пульт стика.")}
+        case .projector:
+            guard device.projectorADB else{throw BeamError.message("Включите ADB в параметрах проектора.")}
+            try await StickADB(device).typeText(text)
+        case .ya:
+            guard let code=try Vault.read(device.id.uuidString) else{throw BeamError.message("Подключите Beam TV 3.0.")}
+            _=try await BridgeClient.send(device.host,code,"text",text)
+        case .console:throw BeamError.message("У Switch нет удалённого ввода.")
+        }
+    }
+    func spoken(_ action:SpokenAction)throws {
+        switch action {
+        case .key(let key):
+            guard console==nil || key.hasPrefix("volume") else{throw BeamError.message("Для Switch доступны громкость и выбор входа.")}
+            guard ready || d.kind == .projector else{throw BeamError.message("Подождите подключения пульта.")}
+            press(key)
+        case .source(let inputNumber):
+            if inputNumber==0,let p=room.projector(for:d) {returnToProjector(p)}
+            else if let item=sources.first(where:{$0.input==inputNumber}) {input(item.id)}
+            else {throw BeamError.message("В этой комнате нет такого входа.")}
+        case .app(let name):
+            let aliases=["ютуб":"youtube","ютюб":"youtube","нетфликс":"netflix","музыку":"музыка","настройки":"настройки"]
+            let target=aliases[name] ?? name
+            guard console==nil,let item=tiles.first(where:{$0.name.lowercased().replacingOccurrences(of:"ё",with:"е")==target}) else{
+                throw BeamError.message("Приложение не найдено. Назовите его как в списке.")
+            }
+            launch(item)
+        case .dictate:break
         }
     }
 }

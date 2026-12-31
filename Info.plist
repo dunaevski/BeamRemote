@@ -17,7 +17,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.9</string>
+	<string>3.0</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -30,7 +30,11 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>13</string>
+	<string>14</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Beam слушает команду или диктовку только после нажатия микрофона.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Распознавание голоса для пульта и набора текста. Если распознавание на устройстве недоступно, речь может обрабатываться Apple.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

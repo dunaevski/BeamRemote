@@ -167,6 +167,24 @@ final class StickADB {
             throw BeamError.message("Проектор отклонил команду ADB")
         }
     }
+    func typeText(_ text:String)async throws {
+        let data=Data(text.utf8)
+        guard projectorMode,(1...512).contains(data.count),
+              let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+              let utility=try? Data(contentsOf:url),utility.count<65536 else{throw Self.invalid}
+        // Keep typed bytes off the command line and out of the DEX file.
+        let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
+        let script="""
+        umask 077
+        trap 'rm -f \(file)' EXIT
+        dd bs=1 count=\(utility.count) of=\(file) 2>/dev/null && chmod 400 \(file) &&
+        CLASSPATH=\(file) app_process /system/bin BeamCatalog type \(data.count)
+        """
+        let reply=try await execute(script,input:utility+data)
+        guard ProjectorCommand.accepted(reply) else{
+            throw BeamError.message("Проектор отклонил ввод. Откройте поле поиска и проверьте ADB.")
+        }
+    }
     func catalog(icons:Bool)async throws->StickCatalog {
         guard !projectorMode || icons else{throw Self.invalid}
         let query="cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category."

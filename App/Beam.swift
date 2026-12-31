@@ -72,9 +72,9 @@ extension Device {
     var buttons:[RemoteButton] {
         let defaults:[RemoteButton]
         switch kind {
-        case .stick:defaults=[.back,.home,.menu,.play,.patchwall]
+        case .stick:defaults=[.back,.home,.menu,.patchwall]
         case .projector:defaults=[.home,.back,.menu]
-        default:defaults=[.back,.home,.play]
+        default:defaults=[.back,.home]
         }
         let order=(buttonOrder ?? []).compactMap{RemoteButton(rawValue:$0)}.filter{defaults.contains($0)}
         return order+defaults.filter{!order.contains($0)}
@@ -115,7 +115,8 @@ struct Console:View {
                                         .frame(maxWidth:.infinity,minHeight:44).background(surface,in:Capsule())
                                 }
                             }
-                            pad.frame(height:min(350,max(200,geo.size.height - 320)))
+                            inputTools
+                            pad.frame(height:min(320,max(178,geo.size.height - 380)))
                             ForEach(home.d.sections,id:\.self){section in
                                 if !home.d.disabled.contains(section) {
                                     switch section {
@@ -147,6 +148,14 @@ struct Console:View {
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
             setup=nil;general=false;settings=false;home.showLibrary=false;home.select(device.id)
         }
+        .onChange(of:home.keyboardRequest){_,_ in
+            if phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil && setup==nil {
+                home.openPanel(.keyboard)
+            }
+        }
+        .sheet(item:$home.inputPanel){panel in
+            InputSheet(home:home,panel:panel).presentationDetents([.medium,.large])
+        }
         .sheet(item:$setup){p in ProjectorSetup(home:home,device:p)}
         .sheet(isPresented:$general){SettingsScreen(home:home)}
         .sheet(isPresented:$settings){
@@ -162,6 +171,19 @@ struct Console:View {
         .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning=""}})){
             Button("Закрыть",role:.cancel){home.warning=""}
         } message:{Text(home.warning)}
+    }
+    private var inputTools:some View {
+        HStack(spacing:10){
+            tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
+            tool("playpause.fill","Пауза или продолжение"){press("play")}
+            tool("mic.fill","Голосовая команда"){home.openPanel(.voice)}
+        }
+    }
+    private func tool(_ icon:String,_ label:String,_ action:@escaping ()->Void)->some View {
+        Button(action:action){
+            Image(systemName:icon).font(.title3.weight(.medium))
+                .frame(maxWidth:.infinity,minHeight:46).background(surface,in:Capsule())
+        }.buttonStyle(.plain).accessibilityLabel(label)
     }
     private var sourceMessage:some View {
         HStack(alignment:.top){
@@ -218,7 +240,8 @@ struct Console:View {
                 }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
             if home.console != nil {
-                Color.clear.frame(width:44,height:44).accessibilityHidden(true)
+                Button{home.openPanel(.voice)}label:{Image(systemName:"mic.fill").frame(width:44,height:44)}
+                    .accessibilityLabel("Голосовая команда")
             } else if home.d.kind != .ya {
                 Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
                     .accessibilityLabel("Питание")
@@ -503,7 +526,9 @@ struct AppArt:View {
     private var imageID:String {device.id.uuidString+tile.id+(tile.icon ?? "")+imageSource.artRevision}
     var body:some View {
         Group {
-            if let image {
+            if device.kind == .apple,let art=SystemAppArt(tile.id) {
+                art
+            } else if let image {
                 ZStack {
                     // Extend wide TV artwork to the corners without cropping its logo.
                     if image.size.width > image.size.height*1.15 {
@@ -519,6 +544,7 @@ struct AppArt:View {
             }
         }.frame(width:width,height:width).contentShape(Rectangle())
         .task(id:imageID){
+            if device.kind == .apple && SystemAppArt(tile.id) != nil {return}
             let key=imageID as NSString
             image=Self.cache.object(forKey:key)
             guard image==nil else{return}

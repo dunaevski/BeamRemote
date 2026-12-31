@@ -51,6 +51,24 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>BFED00000000000000000003</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>App/Input.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>BFED00000000000000000004</key>
+		<dict>
+			<key>fileRef</key>
+			<string>BFED00000000000000000003</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>000000000000000000000005</key>
 		<dict>
 			<key>isa</key>
@@ -742,6 +760,7 @@
 			<key>files</key>
 			<array>
 				<string>000000000000000000000004</string>
+				<string>BFED00000000000000000004</string>
 				<string>000000000000000000000006</string>
 				<string>000000000000000000000008</string>
 				<string>00000000000000000000000A</string>
@@ -1115,6 +1134,7 @@
 			<key>children</key>
 			<array>
 				<string>000000000000000000000003</string>
+				<string>BFED00000000000000000003</string>
 				<string>000000000000000000000005</string>
 				<string>000000000000000000000007</string>
 				<string>000000000000000000000009</string>

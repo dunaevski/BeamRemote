@@ -12,6 +12,19 @@ public final class Keys extends AccessibilityService {
     public void onAccessibilityEvent(AccessibilityEvent e) {
         if (Bridge.enabled && e.getPackageName()!=null) current = e.getPackageName().toString();
     }
+    boolean typeText(String value) throws Exception {
+        if(Build.VERSION.SDK_INT<33 || value.isEmpty() || value.length()>512)return false;
+        java.util.concurrent.FutureTask<Boolean> task=new java.util.concurrent.FutureTask<>(()->{
+            if(!Bridge.enabled || getInputMethod()==null)return false;
+            android.accessibilityservice.InputMethod.AccessibilityInputConnection input=getInputMethod().getCurrentInputConnection();
+            if(input==null)return false;
+            input.commitText(value,1,null);
+            return true;
+        });
+        new android.os.Handler(getMainLooper()).post(task);
+        try{return task.get(2,java.util.concurrent.TimeUnit.SECONDS);}
+        finally{task.cancel(false);}
+    }
     boolean press(String key) {
         if (key.equals("home")) return performGlobalAction(GLOBAL_ACTION_HOME);
         if (key.equals("back")) return performGlobalAction(GLOBAL_ACTION_BACK);

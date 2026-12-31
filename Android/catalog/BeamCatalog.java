@@ -31,6 +31,25 @@ public final class BeamCatalog {
         Class<?> thread=Class.forName("android.app.ActivityThread");
         Object runtime=thread.getMethod("systemMain").invoke(null);
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
+        if(args.length==2 && args[0].equals("type")){
+            int size=Integer.parseInt(args[1]);
+            if(size<1 || size>512)return;
+            byte[] data=new byte[size];
+            new java.io.DataInputStream(System.in).readFully(data);
+            String text=new String(data,"UTF-8");
+            Process input;
+            if(text.matches("[a-zA-Z0-9 ._@+-]+")){
+                input=new ProcessBuilder("/system/bin/input","text",text.replace(" ","%s")).start();
+            }else{
+                Context shell=context.createPackageContext("com.android.shell",0);
+                android.content.ClipboardManager clipboard=shell.getSystemService(android.content.ClipboardManager.class);
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Beam",text));
+                input=new ProcessBuilder("/system/bin/input","keyevent","279").start();
+            }
+            if(input.waitFor()==0)System.out.println("BEAM_DONE");
+            System.out.flush();
+            return;
+        }
         PackageManager pm=context.getPackageManager();
         HashSet<String> seen=new HashSet<>();
         for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER}){

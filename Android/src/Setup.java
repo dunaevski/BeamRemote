@@ -39,7 +39,7 @@ public final class Setup extends Activity {
         });
     }
     void instructions(){
-        title.setText("Beam TV  •  "+(Bridge.enabled?"Включён":"Остановлен")+"\nПодключайте только свой iPhone в домашней сети. Код даёт доступ к списку приложений и звуку. Дополнительная служба сообщает имя текущего приложения и разрешает запуск и навигацию. Стрелки работают с Android 13, если их поддерживает телевизор.");
+        title.setText("Beam TV  •  "+(Bridge.enabled?"Включён":"Остановлен")+"\nПодключайте только свой iPhone в домашней сети. Код даёт доступ к списку приложений и звуку. Дополнительная служба сообщает имя текущего приложения и разрешает запуск и навигацию. С Android 13 служба может вводить текст с iPhone в активное поле и управлять стрелками.");
     }
     protected void onResume(){super.onResume();instructions();}
     protected void onPause(){instructions();super.onPause();}

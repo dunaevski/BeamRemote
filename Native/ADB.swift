@@ -212,11 +212,6 @@ final class StickADB {
             throw BeamError.message("Android не открыл Google. Проверьте, установлен ли Google Поиск или браузер на устройстве.")
         }
     }
-    func keyboardVisible()async throws->Bool {
-        guard projectorMode else{throw Self.invalid}
-        let result=try await execute(ProjectorInput.visibility)
-        return result.trimmingCharacters(in:.whitespacesAndNewlines)=="BEAM_SHOWN"
-    }
     func typeText(_ text:String)async throws {
         guard projectorMode,let value=ProjectorInput(text) else{throw Self.invalid}
         if let direct=value.direct {

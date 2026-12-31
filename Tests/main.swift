@@ -1,4 +1,6 @@
 import Foundation
+precondition(!Kind.projector.automaticKeyboard && !Kind.console.automaticKeyboard)
+precondition(Kind.stick.automaticKeyboard && Kind.apple.automaticKeyboard && Kind.ya.automaticKeyboard)
 let suite = "BeamTests-"+UUID().uuidString
 let storage = UserDefaults(suiteName:suite)!
 defer {storage.removePersistentDomain(forName:suite)}

@@ -153,7 +153,7 @@ struct Console:View {
         .onChange(of:home.d.id){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.consoleID){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.keyboardRequest){_,_ in
-            if phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil && setup==nil {
+            if home.d.kind.automaticKeyboard && home.consoleID==nil && phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil && setup==nil {
                 home.openPanel(.keyboard)
             }
         }

@@ -112,7 +112,8 @@ struct InputSheet:View {
     @Environment(\.scenePhase) private var phase
 
     private func listen(){
-        error="";focused=false
+        error=""
+        if !typing {focused=false}
         let device=home.d.id,console=home.consoleID
         speech.start{text in
             guard home.d.id==device,home.consoleID==console else{return}
@@ -174,6 +175,44 @@ struct InputSheet:View {
         if panel == .search {return home.d.kind == .apple ? "Вставить в поле":"Искать в Google"}
         return "Отправить"
     }
+    private var fieldText:Binding<String> {
+        Binding(get:{
+            guard speech.active,!speech.transcript.isEmpty else{return draft}
+            return draft + (draft.isEmpty ? "":" ") + speech.transcript
+        },set:{if !speech.active {draft=$0}})
+    }
+    private var composer:some View {
+        let tooLong=fieldText.wrappedValue.utf8.count>512
+        return VStack(alignment:.leading,spacing:10){
+            HStack(alignment:.bottom,spacing:6){
+                HStack(alignment:.bottom,spacing:0){
+                    TextField(speech.active ? "Слушаю…":"Введите текст",text:fieldText,axis:.vertical)
+                        .focused($focused).lineLimit(1...4).textFieldStyle(.plain)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                        .padding(.leading,16).padding(.vertical,12)
+                        .allowsHitTesting(!speech.active && !sending)
+                    Button{if speech.active {speech.finish()} else {listen()}}label:{
+                        Image(systemName:speech.active ? "stop.circle.fill":"mic.fill")
+                            .font(.title3).foregroundStyle(speech.active ? Color.red:Color.secondary)
+                            .frame(width:44,height:46).contentShape(Rectangle())
+                    }.accessibilityLabel(speech.active ? "Завершить диктовку":"Диктовать текст")
+                    .disabled(sending)
+                }.background(Color(uiColor:.tertiarySystemFill),in:RoundedRectangle(cornerRadius:23))
+                Button{
+                    if panel == .search && home.d.kind != .apple {submitSearch()}
+                    else {send()}
+                }label:{
+                    Group {
+                        if sending {ProgressView()}
+                        else {Image(systemName:"arrow.up.circle.fill").font(.system(size:36))}
+                    }.frame(width:44,height:46).contentShape(Rectangle())
+                }.accessibilityLabel(submitLabel)
+                .disabled(speech.active || sending || draft.isEmpty || tooLong)
+            }
+            Text(tooLong ? "Сократите текст до 512 байт.":hint)
+                .font(.footnote).foregroundStyle(tooLong ? Color.red:Color.secondary)
+        }
+    }
     private var hint:String {
         if panel == .search && home.d.kind != .apple {return "Запрос передаётся на ТВ через ADB."}
         switch home.d.kind {
@@ -189,7 +228,7 @@ struct InputSheet:View {
                     if panel == .search && sending {
                         ProgressView("Открываю поиск…")
                         Text(draft).font(.headline)
-                    } else if speech.active || !typing {
+                    } else if !typing {
                         Button{if speech.active {speech.finish()} else {listen()}}label:{
                             Image(systemName:speech.active ? "stop.fill":"mic.fill")
                                 .font(.largeTitle).foregroundStyle(.white).frame(width:76,height:76)
@@ -200,26 +239,12 @@ struct InputSheet:View {
                         if panel == .search {
                             Text(home.d.kind == .apple ? "Скажите, что найти на Apple TV. iPhone передаст распознанный текст в поле поиска.":"Скажите, что найти в Google. Запрос откроется на ТВ в приложении Google или в браузере.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        } else if !typing {
+                        } else {
                             Text(home.console==nil ? "«Пауза», «громче», «открой YouTube», «найди Интерстеллар»":"«Тише», «громче», «проектор»")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
                     } else {
-                        HStack(alignment:.bottom){
-                            TextField("Введите текст",text:$draft,axis:.vertical)
-                                .focused($focused).lineLimit(1...4).textFieldStyle(.roundedBorder)
-                                .autocorrectionDisabled().textInputAutocapitalization(.never)
-                            Button{listen()}label:{Image(systemName:"mic.fill").font(.title2).frame(width:44,height:44)}
-                                .accessibilityLabel("Диктовать текст")
-                        }
-                        Button{
-                            if panel == .search && home.d.kind != .apple {submitSearch()}
-                            else {send()}
-                        }label:{
-                            Label(submitLabel,systemImage:"paperplane.fill").frame(maxWidth:.infinity)
-                        }.buttonStyle(.borderedProminent).controlSize(.large)
-                            .disabled(sending || draft.isEmpty || draft.utf8.count>512)
-                        Text(draft.utf8.count>512 ? "Сократите текст до 512 байт.":hint).font(.footnote).foregroundStyle(.secondary)
+                        composer
                     }
                     if !error.isEmpty || !speech.error.isEmpty {Text(error.isEmpty ? speech.error:error).foregroundStyle(.red)}
                     if !speech.error.isEmpty && home.console==nil && !typing {
@@ -229,17 +254,8 @@ struct InputSheet:View {
             }
             .navigationTitle(home.console?.name ?? home.d.name).navigationBarTitleDisplayMode(.inline)
             .toolbar{
-                ToolbarItem(placement:.cancellationAction){Button("Закрыть"){close()}}
-                ToolbarItem(placement:.primaryAction){
-                    Menu {
-                        ForEach(home.dockDevices){device in
-                            Button {
-                                close()
-                                if device.id != (home.consoleID ?? home.d.id) {home.activate(device)}
-                            } label:{Label(device.name,systemImage:device.kind.symbol)}
-                        }
-                    } label:{Image(systemName:"rectangle.2.swap")}
-                    .accessibilityLabel("Сменить устройство")
+                ToolbarItem(placement:.cancellationAction){
+                    Button{close()}label:{Label("Закрыть",systemImage:"xmark")}
                 }
             }
         }

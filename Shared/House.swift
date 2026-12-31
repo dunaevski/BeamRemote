@@ -2,6 +2,7 @@ import Foundation
 
 enum Kind:String,Codable,CaseIterable,Identifiable {
     case projector, stick, apple, ya, console
+    var automaticKeyboard:Bool { self == .stick || self == .apple || self == .ya }
     var id:String { rawValue }
     var title:String {
         switch self {

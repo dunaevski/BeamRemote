@@ -40,11 +40,10 @@ import ItsytvCore
     @Published var keyboardRequest=UUID()
     private var keyboardFocused=false
     private var keyboardProbe:Task<Void,Never>?
-    private var probeClient:StickADB?
     private var textClient:StickADB?
     private var lastKeyboardRequest=Date.distantPast
     private func requestKeyboard(){
-        guard consoleID==nil,inputPanel==nil,Date().timeIntervalSince(lastKeyboardRequest)>1 else{return}
+        guard d.kind.automaticKeyboard,consoleID==nil,inputPanel==nil,Date().timeIntervalSince(lastKeyboardRequest)>1 else{return}
         lastKeyboardRequest=Date()
         keyboardRequest=UUID()
     }
@@ -52,29 +51,19 @@ import ItsytvCore
         if inputPanel != nil {lastKeyboardRequest=Date();inputPanel=nil}
         textClient?.cancel();textClient=nil
         keyboardProbe?.cancel();keyboardProbe=nil
-        probeClient?.cancel();probeClient=nil
     }
-    private func checkKeyboard(){
+    private func checkYandexKeyboard(){
         let token=epoch,device=d
-        guard consoleID==nil,inputPanel==nil,device.projectorADB || device.kind == .ya else{return}
-        keyboardProbe?.cancel();probeClient?.cancel()
+        guard consoleID==nil,inputPanel==nil,device.kind == .ya else{return}
+        keyboardProbe?.cancel()
         keyboardProbe=Task {
             for delay in [350,800,1500] {
                 try? await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
                 guard !Task.isCancelled,epoch==token,consoleID==nil,inputPanel==nil else{return}
                 do {
-                    let visible:Bool
-                    if device.projectorADB {
-                        let client=try StickADB(device)
-                        probeClient=client
-                        defer {if probeClient===client {probeClient=nil}}
-                        visible=try await client.keyboardVisible()
-                    } else {
-                        guard let code=try Vault.read(device.id.uuidString) else{return}
-                        let response=try await BridgeClient.send(device.host,code,"status")
-                        guard let state=response.keyboard else{return}
-                        visible=state
-                    }
+                    guard let code=try Vault.read(device.id.uuidString) else{return}
+                    let response=try await BridgeClient.send(device.host,code,"status")
+                    guard let visible=response.keyboard else{return}
                     guard epoch==token,!Task.isCancelled else{return}
                     if visible {requestKeyboard();return}
                 } catch {return}
@@ -331,7 +320,6 @@ import ItsytvCore
             self.ready=list != nil || info=="Проектор · запрос отправлен"
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
-            if cmd=="enter" || launch {self.checkKeyboard()}
             self.snapshot(self.ready)
         }
     }
@@ -416,7 +404,7 @@ import ItsytvCore
                 if let list=response.apps {apps=list.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}}
                 if device.kind == .stick,let activePackage,let item=apps.first(where:{$0.id==activePackage}) {current=item.name}
                 if device.kind == .ya {
-                    if cmd=="enter" {checkKeyboard()}
+                    if cmd=="enter" {checkYandexKeyboard()}
                     status="Подключено";ready=true
                     if let n=response.volume,let max=response.maximum{volume="\(n)/\(max)"}
                     current=apps.first{$0.id==response.current}?.name ?? ""
@@ -507,7 +495,7 @@ import ItsytvCore
     func press(_ cmd:String){
         if cmd=="enter" {lastKeyboardRequest = .distantPast}
         if ["back","home","menu"].contains(cmd) {
-            keyboardProbe?.cancel();probeClient?.cancel()
+            keyboardProbe?.cancel()
             lastKeyboardRequest=Date()
         }
         if cmd.hasPrefix("https://") || cmd.hasPrefix("market://") {

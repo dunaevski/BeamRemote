@@ -214,10 +214,6 @@ struct ProjectorInput {
         [ -n "$text" ] && input text "$text" && echo BEAM_DONE
         """:nil
     }
-    // Only the visibility flag crosses the network.
-    static let visibility="""
-    if dumpsys input_method | grep -Eq '(^|[[:space:]])(mInputShown|mIsInputViewShown|mIsInputShown)=true([[:space:]]|$)'; then echo BEAM_SHOWN; else echo BEAM_HIDDEN; fi
-    """
     func pasteScript(size:Int)->String{
         let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
         return """

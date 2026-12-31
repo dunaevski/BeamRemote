@@ -17,7 +17,8 @@ final class BeamLog:@unchecked Sendable {
     static var report:String {
         store.lock.lock();defer{store.lock.unlock()}
         let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "?"
-        return (["Beam 3.8 ("+build+")"]+store.lines).joined(separator:"\n")
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
+        return (["Beam "+version+" ("+build+")"]+store.lines).joined(separator:"\n")
     }
     static func clear(){
         store.lock.lock();defer{store.lock.unlock()}
@@ -32,7 +33,18 @@ final class StickADB {
         let stage:String
         var errorDescription:String? {"Тайм-аут ADB · \(stage). Проверьте подключение и активное поле."}
     }
+    // TCP connected, but adbd never answered the greeting.
+    struct Busy:LocalizedError {
+        var errorDescription:String? {"ADB проектора занят другим подключением, например с Mac. Проектор отвечает только одному. Отключите другое устройство и повторите. Если не помогло, перезагрузите проектор."}
+    }
     private let connection:NWConnection
+    private let id=UUID()
+    private let slot:String?
+    private let background:Bool
+    private let lock=NSLock()
+    private var stopped=false
+    private var silent=false
+    private var yielded=false
     private var sendLimit=4096
     private let account:String
     private let projectorMode:Bool
@@ -42,10 +54,12 @@ final class StickADB {
     private static let invalid=BeamError.message("Нет ответа по обычному ADB. Проверьте IP и порт сетевой отладки.")
     private static let denied=BeamError.message("Доступ не подтверждён. Примите запрос Beam на экране устройства и повторите проверку.")
     private static let keyError=BeamError.message("Не удалось подготовить ключ ADB.")
-    init(_ device:Device)throws {
+    init(_ device:Device,background:Bool=false)throws {
         guard device.usesADB || device.projectorADB,validIP(device.host),let number=device.adbPort,
               let port=NWEndpoint.Port(rawValue:number) else{throw Self.invalid}
         projectorMode=device.projectorADB
+        slot=device.projectorADB ? device.host+":"+String(number):nil
+        self.background=background
         textViaField=device.textViaField==true
         useAppSwitch=device.useAppSwitch==true
         preferProjectivy=device.preferProjectivyHDMI3==true
@@ -58,10 +72,47 @@ final class StickADB {
     // Begin authentication during the gesture. No shell is opened until it becomes a hold.
     func prepareHold(){
         guard projectorMode,handshake==nil else{return}
-        connection.start(queue:DispatchQueue(label:"beam.adb.hold"))
-        handshake=Task {try await self.authorize()}
+        handshake=Task {try await self.open("beam.adb.hold")}
     }
-    func cancel(){connection.cancel()}
+    func cancel(){
+        lock.withLock{stopped=true}
+        connection.cancel()
+        if let slot {ADBSlot.shared.release(slot,id:id)}
+    }
+    deinit {if let slot {ADBSlot.shared.release(slot,id:id)}}
+    // A remote key took the connection from a background download.
+    var wasPreempted:Bool {lock.withLock{yielded}}
+    private func open(_ label:String)async throws {
+        if let slot {
+            let limit=DispatchTime.now()+5
+            while !ADBSlot.shared.take(slot,id:id,background:background,preempt:{[weak self] in
+                self?.lock.withLock{self?.yielded=true}
+                self?.cancel()
+            }) {
+                if lock.withLock({stopped}) {throw CancellationError()}
+                guard DispatchTime.now()<limit else{throw BeamError.message("Beam ещё выполняет предыдущую команду ADB. Повторите позже.")}
+                try await Task.sleep(nanoseconds:30_000_000)
+            }
+            if lock.withLock({stopped}) {
+                ADBSlot.shared.release(slot,id:id)
+                throw CancellationError()
+            }
+        }
+        // adbd answers at once, even when the user still has to approve the key.
+        let silence=DispatchWorkItem{[weak self] in
+            guard let self else{return}
+            self.lock.withLock{self.silent=true}
+            self.connection.cancel()
+        }
+        if projectorMode {
+            connection.stateUpdateHandler={state in
+                if case .ready=state {DispatchQueue.global().asyncAfter(deadline:.now()+2.5,execute:silence)}
+            }
+        }
+        defer {silence.cancel()}
+        connection.start(queue:DispatchQueue(label:label))
+        try await authorize{silence.cancel()}
+    }
 
     private func identity()throws->SecKey {
         let options:[String:Any]=[kSecAttrKeyType as String:kSecAttrKeyTypeRSA,
@@ -123,12 +174,20 @@ final class StickADB {
         guard ADBWire.sum(payload)==ADBWire.word(header,16) else{throw Self.invalid}
         return (String(decoding:header.prefix(4),as:UTF8.self),ADBWire.word(header,4),ADBWire.word(header,8),payload)
     }
-    private func authorize()async throws {
+    private func authorize(_ answered:()->Void)async throws {
         try await send("CNXN",0x01000000,4096,Data("host::\0".utf8))
         for step in 0..<3 {
             let response:(String,UInt32,UInt32,Data)
             do {response=try await receive()}
-            catch {if step==2 {throw Self.denied};throw error}
+            catch {
+                if step==0,lock.withLock({silent}) {
+                    BeamLog.add("ADB busy: no greeting")
+                    throw Busy()
+                }
+                if step==2 {throw Self.denied}
+                throw error
+            }
+            answered()
             let (command,kind,limit,token)=response
             if command=="STLS" {throw BeamError.message("Это порт беспроводной отладки с TLS. Нужен классический ADB по сети.")}
             if command=="CNXN" {
@@ -158,7 +217,7 @@ final class StickADB {
         var lastProgress=0
         // Permit long transfers but bound idle time on a disconnected TV.
         func watchdog(_ seconds:TimeInterval)->DispatchWorkItem {
-            let item=DispatchWorkItem{[connection] in connection.cancel()}
+            let item=DispatchWorkItem{[weak self] in self?.cancel()}
             DispatchQueue.global().asyncAfter(deadline:.now()+seconds,execute:item)
             return item
         }
@@ -167,13 +226,12 @@ final class StickADB {
         if inputTimeout != nil {BeamLog.add(total==0 ? "ADB shell: start":"ADB exec: start")}
         var timer=watchdog(inputTimeout ?? 40)
         var renewed=DispatchTime.now()
-        defer {timer.cancel();connection.cancel()}
+        defer {timer.cancel();cancel()}
         do {
             if let handshake {
                 try await handshake.value
             } else {
-                connection.start(queue:DispatchQueue(label:"beam.adb"))
-                try await authorize()
+                try await open("beam.adb")
             }
             stage="открытие команды"
             let mode=total==0 ? "shell:":"exec:"
@@ -261,16 +319,7 @@ final class StickADB {
     }
     func inspectProjector()async throws->String {
         guard projectorMode else{throw Self.invalid}
-        let response=try await execute("""
-        echo "sdk=$(getprop ro.build.version.sdk)"
-        echo "cec=$(settings get global hdmi_control_enabled)"
-        echo "wake=$(settings get global hdmi_control_auto_wakeup_enabled)"
-        service list | grep -q hdmi_control && echo SERVICE
-        dumpsys input_method | grep -q 'mInputShown=true' && echo KEYBOARD
-        pm path org.smarttube.stable | grep -q '^package:' && echo SMARTTUBE
-        dumpsys media_session | grep -q 'state=PlaybackState' && echo MEDIA
-        echo PROBE_END
-        """,inputTimeout:10)
+        let response=try await execute(ProjectorProbe.script,inputTimeout:10)
         let lines=response.split(whereSeparator:{$0.isNewline}).map(String.init)
         guard lines.contains("PROBE_END") else{throw Self.invalid}
         func flag(_ key:String)->String {
@@ -278,8 +327,9 @@ final class StickADB {
             if lines.contains(key+"=0"){return "выкл."}
             return "нет данных"
         }
+        let devices=lines.first(where:{$0.hasPrefix("cecdevices=")}).flatMap{Int($0.dropFirst(11))}
         let sdk=lines.first(where:{$0.hasPrefix("sdk=")}).flatMap{Int($0.dropFirst(4))}
-        let report=["Android SDK "+(sdk.map{String($0)} ?? "?"),"HDMI-CEC — "+flag("cec"),"Пробуждение — "+flag("wake"),
+        let report=["Android SDK "+(sdk.map{String($0)} ?? "?"),"HDMI-CEC — "+flag("cec"),"Устройства CEC — "+(devices.map{String($0)} ?? "?"),"Пробуждение — "+flag("wake"),
             "Служба HDMI — "+(lines.contains("SERVICE") ? "есть":"не найдена"),
             "SmartTube — "+(lines.contains("SMARTTUBE") ? "есть":"не найден"),
             "Клавиатура — "+(lines.contains("KEYBOARD") ? "видна":"не обнаружена"),

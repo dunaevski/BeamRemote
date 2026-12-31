@@ -76,6 +76,7 @@ import ItsytvCore
     private var wakeAfterSwitch:UUID?
     private var projectorClient:StickADB?
     private var projectorError=""
+    private var projectorBusy=false
     private var switching=UUID()
     private var projectorGesture=false
     @Published var warning=""
@@ -378,7 +379,7 @@ import ItsytvCore
         }
     }
     private func projectorCovers(){
-        guard d.projectorADB,let client=try? StickADB(d) else{return}
+        guard d.projectorADB,let client=try? StickADB(d,background:true) else{return}
         adb?.cancel();adb=client
         adbStatus="Загрузка иконок · подтвердите ADB на проекторе"
         Task {
@@ -391,7 +392,12 @@ import ItsytvCore
                 artRevision=UUID().uuidString
                 adbStatus="Иконок с проектора — "+String(appImages.count)
             } catch {
-                if adb===client {adbStatus=error.localizedDescription}
+                guard adb===client else{return}
+                guard client.wasPreempted else{adbStatus=error.localizedDescription;return}
+                // Let the remote key finish, then load the artwork again.
+                try? await Task.sleep(nanoseconds:3_000_000_000)
+                guard adb===client else{return}
+                projectorCovers()
             }
         }
     }
@@ -455,14 +461,17 @@ import ItsytvCore
         }
     }
     private func adbProjector(_ device:Device,_ command:ProjectorCommand,prepared:StickADB?=nil) async -> Bool {
-        projectorError=""
+        projectorError="";projectorBusy=false
         guard device.projectorADB else{return false}
         let client:StickADB
         do {client=try prepared ?? StickADB(device)} catch {projectorError=error.localizedDescription;return false}
         projectorClient?.cancel();projectorClient=client
         defer {if projectorClient===client {projectorClient=nil}}
         do {try await client.projector(command);return true}
-        catch {if projectorClient===client {projectorError=error.localizedDescription};return false}
+        catch {
+            if projectorClient===client {projectorError=error.localizedDescription;projectorBusy=error is StickADB.Busy}
+            return false
+        }
     }
     func helper(_ cmd:String,_ pkg:String=""){
         let device=d,token=epoch,previous=commandQueue
@@ -513,7 +522,8 @@ import ItsytvCore
             // Match the physical remote. Xiaomi handles held HOME separately from APP_SWITCH.
             BeamLog.add("hold: MiLink fallback")
             let ok=await ProjectorKey.send(key=="home" ? 3:82,host:device.host,hold:true)
-            guard epoch==token,!ok else{return}
+            // MiLink reports delivery, not a result. Do not hide the reason ADB was skipped.
+            guard epoch==token,!ok || projectorBusy else{return}
             sourceNotice=device.projectorADB ? projectorError:"MiLink не ответил. Откройте настройки проектора и подключите ADB."
         }
     }

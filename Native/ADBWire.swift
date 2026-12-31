@@ -57,6 +57,59 @@ struct StickCatalog {
     }
 }
 
+// adbd on Android 6 serves one network client. TCP accepts a second one, but its
+// CNXN is never read and the socket leaks until adbd restarts. Queue our own.
+final class ADBSlot:@unchecked Sendable {
+    static let shared=ADBSlot()
+    private struct Holder {let id:UUID;let background:Bool;let preempt:()->Void}
+    private let lock=NSLock()
+    private var holders=[String:Holder]()
+    private var free=[String:DispatchTime]()
+    // The device needs a moment to notice that the previous client has left.
+    private let settle:TimeInterval
+    init(settle:TimeInterval=0.1){self.settle=settle}
+    func take(_ key:String,id:UUID,background:Bool=false,preempt:@escaping()->Void={})->Bool {
+        lock.lock()
+        if let current=holders[key] {
+            lock.unlock()
+            if current.id==id {return true}
+            // Remote keys must not wait for artwork.
+            if current.background && !background {current.preempt()}
+            return false
+        }
+        defer {lock.unlock()}
+        if let time=free[key],DispatchTime.now()<time {return false}
+        holders[key]=Holder(id:id,background:background,preempt:preempt)
+        return true
+    }
+    func release(_ key:String,id:UUID){
+        lock.lock();defer{lock.unlock()}
+        guard holders[key]?.id==id else{return}
+        holders[key]=nil
+        free[key]=DispatchTime.now()+settle
+    }
+}
+
+// A null global setting means the default, so ask the HDMI service itself.
+enum ProjectorProbe {
+    static let script="""
+    echo "sdk=$(getprop ro.build.version.sdk)"
+    hdmi=$(dumpsys hdmi_control 2>/dev/null)
+    case "$hdmi" in
+      *"mHdmiControlEnabled: true"*) echo cec=1 ;;
+      *"mHdmiControlEnabled: false"*) echo cec=0 ;;
+      *) echo "cec=$(settings get global hdmi_control_enabled)" ;;
+    esac
+    echo "cecdevices=$(($(echo "$hdmi" | grep -o 'logical_address: 0x0*[1-9A-Fa-f][0-9A-Fa-f]*' | sort -u | wc -l)))"
+    echo "wake=$(settings get global hdmi_control_auto_wakeup_enabled)"
+    service list | grep -q hdmi_control && echo SERVICE
+    dumpsys input_method | grep -q 'mInputShown=true' && echo KEYBOARD
+    pm path org.smarttube.stable | grep -q '^package:' && echo SMARTTUBE
+    dumpsys media_session | grep -q 'state=PlaybackState' && echo MEDIA
+    echo PROBE_END
+    """
+}
+
 // Only fixed projector actions are sent. The source number is a Xiaomi
 // ExternalSourceActivity input ID, not an Android key code.
 enum ProjectorCommand {
@@ -92,16 +145,9 @@ enum ProjectorCommand {
             """
         case .appSwitch:return "input keyevent 187 && echo BEAM_DONE"
         case .recent,.quickMenu:
-            // Match a remote's input source. Older Android builds only accept the plain form.
+            // MiProjLAS2 (SDK 23) rejects a source before --longpress and wastes a second on it.
             let key=self == .recent ? "3":"82"
-            return """
-            result=$(input dpad keyevent --longpress \(key) 2>&1)
-            if [ $? -eq 0 ] && [ -z "$result" ]; then
-              echo BEAM_DONE
-            else
-              input keyevent --longpress \(key) && echo BEAM_DONE
-            fi
-            """
+            return "input keyevent --longpress \(key) && echo BEAM_DONE"
         case .hdmi3:
             let xiaomi="am start -W -n com.xiaomi.mitv.tvplayer/.ExternalSourceActivity --ei input 25"
             let launcher="am start -W -n com.spocky.projengmenu/.ui.guidedActions.activities.input.SourceHDMI3Activity"

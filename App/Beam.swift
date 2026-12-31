@@ -840,56 +840,74 @@ private struct APKInstaller:View {
             }
         }
     }
+    private var progressText:String {
+        if progress>=1 {return "Ожидаю подтверждения Android…"}
+        if progress<=0 {return "Подключаюсь по ADB…"}
+        return "Передано \(Int(progress*100)) %"
+    }
+    private var prompt:String {
+        let name=file?.name ?? ""
+        return "Установить «\(name)» на «\(device.name)»?"
+    }
+    private var fileSection:some View {
+        Section {
+            if let file {
+                Text(file.name).lineLimit(3)
+                Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if preparing {
+                ProgressView("Проверяю APK…")
+            } else if client==nil {
+                Button{picking=true}label:{
+                    Label(file==nil ? "Выбрать APK":"Выбрать другой APK",systemImage:"folder")
+                }
+                if file != nil && !installed {Button("Установить"){confirming=true}}
+            }
+        } header:{Text("Файл на iPhone")} footer:{
+            Text("Выбирайте одиночный APK из доверенного источника. Android может обновить уже установленное приложение. Наборы XAPK и APKS не поддерживаются.")
+        }
+    }
+    private var transferSection:some View {
+        Section{
+            ProgressView(value:progress)
+            Text(progressText)
+            Button("Остановить передачу"){cancel()}
+        } footer:{Text("Оставьте Beam открытым и проверьте, нет ли запроса на экране ТВ.")}
+    }
+    private var content:some View {
+        Form {
+            Section("Устройство"){
+                Label(device.name,systemImage:device.kind.symbol)
+                LabeledContent("IP",value:device.host)
+            }
+            if !enabled {
+                Text("Включите ADB в параметрах устройства и подтвердите доступ на экране ТВ.")
+            } else if !sameDevice {
+                Text("Устройство изменилось. Откройте установку заново.")
+            } else {
+                fileSection
+                if client != nil {transferSection}
+            }
+            if !message.isEmpty {
+                Text(message).foregroundStyle(installed ? Color.green:Color.primary)
+            }
+        }
+    }
     var body:some View {
         NavigationStack {
-            Form {
-                Section("Устройство"){
-                    Label(device.name,systemImage:device.kind.symbol)
-                    LabeledContent("IP",value:device.host)
-                }
-                if !enabled {
-                    Section {
-                        Text("Включите ADB в параметрах устройства и подтвердите доступ на экране ТВ.")
-                    }
-                } else if !sameDevice {
-                    Text("Устройство изменилось. Откройте установку заново.")
-                } else {
-                    Section {
-                        if let file {
-                            Text(file.name).lineLimit(3)
-                            Text(ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        if preparing {ProgressView("Проверяю APK…")}
-                        else if client==nil {
-                            Button{picking=true}label:{
-                                Label(file==nil ? "Выбрать APK":"Выбрать другой APK",systemImage:"folder")
-                            }
-                            if file != nil && !installed {Button("Установить"){confirming=true}}
-                        }
-                    } header:{Text("Файл на iPhone")} footer:{
-                        Text("Выбирайте одиночный APK из доверенного источника. Android может обновить уже установленное приложение. Наборы XAPK и APKS не поддерживаются.")
-                    }
-                    if client != nil {
-                        Section{
-                            ProgressView(value:progress)
-                            Text(progress==1 ? "Ожидаю подтверждения Android…":(progress==0 ? "Подключаюсь по ADB…":"Передано "+progress.formatted(.percent.precision(.fractionLength(0)))))
-                            Button("Остановить передачу",role:.cancel){cancel()}
-                        } footer:{Text("Оставьте Beam открытым и проверьте, нет ли запроса на экране ТВ.")}
+            content.navigationTitle("Установка APK").navigationBarTitleDisplayMode(.inline)
+                .toolbar{
+                    ToolbarItem(placement:.confirmationAction){
+                        Button("Готово"){dismiss()}.disabled(client != nil)
                     }
                 }
-                if !message.isEmpty {
-                    Section{Text(message).foregroundStyle(installed ? Color.green:Color.primary)}
-                }
-            }
-            .navigationTitle("Установка APK").navigationBarTitleDisplayMode(.inline)
-            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}.disabled(client != nil)}}
-            .fileImporter(isPresented:$picking,allowedContentTypes:[.data],onCompletion:choose)
-            .confirmationDialog("Установить «"+(file?.name ?? "")+"» на «"+device.name+"»?",isPresented:$confirming,titleVisibility:.visible){
-                Button("Установить"){install()}
-                Button("Отмена",role:.cancel){}
-            } message:{Text("Устройство "+device.host+". Существующая версия приложения может быть заменена.")}
         }
+        .fileImporter(isPresented:$picking,allowedContentTypes:[UTType.data]){result in choose(result)}
+        .confirmationDialog(prompt,isPresented:$confirming,titleVisibility:.visible){
+            Button("Установить"){install()}
+            Button("Отмена",role:.cancel){}
+        } message:{Text("Устройство \(device.host). Существующая версия приложения может быть заменена.")}
         .interactiveDismissDisabled(client != nil)
         .onChange(of:sameDevice){_,valid in if !valid && client != nil {cancel()}}
         .onDisappear{if client != nil {cancel()}}

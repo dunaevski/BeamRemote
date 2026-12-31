@@ -163,12 +163,12 @@ precondition(Array(StickIME.voicePacket(31,end:true))==[5,130,2,2,8,31])
 let sample=StickIME.voicePacket(31,audio:Data(repeating:1,count:8192))
 precondition(sample.count==8203 && sample.suffix(8192)==Data(repeating:1,count:8192))
 let direct=ProjectorInput("Hello TV 123")!
-precondition(direct.direct != nil && direct.bytes==Data("Hello%sTV%s123".utf8))
-precondition(!direct.direct!.contains("Hello") && !direct.direct!.contains("app_process"))
+precondition(direct.ascii && direct.bytes==Data("Hello TV 123".utf8))
+precondition(!direct.pasteScript(size:10).contains("Hello") && direct.pasteScript(size:10).contains("BEAM_ASCII=1"))
 let cyrillic=ProjectorInput("Привет, мир!")!
-precondition(cyrillic.direct==nil && !cyrillic.pasteScript(size:10).contains("Привет"))
+precondition(!cyrillic.ascii && !cyrillic.pasteScript(size:10).contains("Привет"))
 precondition(ProjectorInput("")==nil && ProjectorInput("a\0b")==nil && ProjectorInput(String(repeating:"я",count:257))==nil)
-precondition(ProjectorInput("100%s")?.direct==nil)
+precondition(ProjectorInput("100%s")?.ascii==false)
 precondition(ProjectorCommand.assistant.script(preferProjectivy:false).contains("VOICE_ASSIST"))
 print("Projector text paths, IME focus and Android TV voice packets OK")
 
@@ -207,3 +207,48 @@ precondition(!TVSearchRequest.script.contains(search.query))
 keyboard.receive([0xf2,1,0][...])
 precondition(keyboard.voiceStart==0)
 print("Voice search queries, encoding and zero session ID OK")
+
+precondition(cyrillic.pasteScript(size:7248).contains("BEAM_FIELD_OK"))
+precondition(!TVSearchRequest.script.contains("GLOBAL_SEARCH") && TVSearchRequest.script.contains("mCurrentFocus"))
+precondition(TVSearchRequest.script.utf8.count<1018 && direct.pasteScript(size:7248).utf8.count<1018)
+
+// Exercise the actual Android shell snippets with local substitutes for TV commands.
+func shellReply(_ script:String,_ input:Data)->String {
+    let process=Process(),stdin=Pipe(),stdout=Pipe()
+    process.executableURL=URL(fileURLWithPath:"/bin/sh")
+    process.arguments=["-c",script]
+    process.standardInput=stdin;process.standardOutput=stdout
+    try! process.run()
+    stdin.fileHandleForWriting.write(input)
+    stdin.fileHandleForWriting.closeFile()
+    let reply=stdout.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding:reply,as:UTF8.self)
+}
+func searchReply(_ browser:String,_ focus:String)->String {
+    let mocks="""
+    sleep(){ :; }
+    cmd(){ echo "\(browser)/.Browser"; }
+    pm(){ echo package:google; }
+    input(){ echo "key $2"; }
+    am(){ echo "Status: ok"; }
+    dumpsys(){ echo "mCurrentFocus=Window{abc u0 \(focus)/.Search}"; }
+
+    """
+    return shellReply(mocks+TVSearchRequest.script,search.input)
+}
+precondition(searchReply("org.browser","org.browser")=="BEAM_WEB_OK\n")
+precondition(searchReply("android","com.google.android.katniss")=="key 3\nBEAM_SEARCH_OK\n")
+precondition(searchReply("android","com.google.android.youtube.tv")=="key 3\nkey 3\n")
+let shellMocks="""
+app_process(){ [ "$BEAM_INPUT" = 'Привет, мир!' ] && echo BEAM_FIELD_OK; }
+input(){ echo "$2"; }
+
+"""
+func projection(_ value:ProjectorInput)->String {
+    let script=value.pasteScript(size:3).replacingOccurrences(of:"/data/local/tmp/",with:NSTemporaryDirectory()+"/")
+    return shellReply(shellMocks+script,Data([0,1,2])+value.bytes)
+}
+precondition(projection(cyrillic)=="BEAM_DONE\n")
+precondition(projection(direct)=="Hello%sTV%s123\nBEAM_DONE\n")
+print("Projector field, key fallback, browser, Google focus and background YouTube checks OK")

@@ -209,27 +209,23 @@ final class StickADB {
         let reply=try await execute(TVSearchRequest.script,input:request.input)
         let lines=reply.split(whereSeparator:{$0.isNewline})
         guard lines.contains("BEAM_SEARCH_OK") || lines.contains("BEAM_WEB_OK") else{
-            throw BeamError.message("Android не открыл Google. Проверьте, установлен ли Google Поиск или браузер на устройстве.")
+            throw BeamError.message("Google не получил фокус. Выберите браузер по умолчанию на Android TV или откройте поиск в приложении и нажмите клавиатуру Beam.")
         }
     }
     func typeText(_ text:String)async throws {
         guard projectorMode,let value=ProjectorInput(text) else{throw Self.invalid}
-        if let direct=value.direct {
-            let reply=try await execute(direct,input:value.bytes)
-            guard ProjectorCommand.accepted(reply) else{
-                throw BeamError.message("Android не выполнил input text. Проверьте активное поле ввода.")
-            }
-            return
-        }
         guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
               let utility=try? Data(contentsOf:url),utility.count<65536 else{throw Self.invalid}
         let reply=try await execute(value.pasteScript(size:utility.count),input:utility+value.bytes)
         guard ProjectorCommand.accepted(reply) else{
+            if reply.contains("BEAM_PASSWORD") {
+                throw BeamError.message("Для пароля используйте клавиатуру проектора.")
+            }
             if reply.contains("BEAM_CLIP_DENIED") {
                 throw BeamError.message("Прошивка запретила запись в буфер обмена. Попробуйте латиницу или цифры.")
             }
             if reply.contains("BEAM_CLIP_READY") {
-                throw BeamError.message("Текст скопирован на проектор. Выберите «Вставить» в поле ввода.")
+                throw BeamError.message("Отправлена команда вставки. Если текст не появился, выберите «Вставить» на проекторе.")
             }
             throw BeamError.message("Не удалось запустить вставку через BeamCatalog. Латиница и цифры отправляются отдельно через Android.")
         }

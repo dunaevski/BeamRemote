@@ -192,7 +192,7 @@ struct Console:View {
                         Button{home.nativeAssistant()}label:{Label("Кнопка Siri",systemImage:"waveform.circle")}
                         Text("Команда Siri не передаёт звук с iPhone.")
                     } else if home.d.kind == .stick && home.d.usesADB {
-                        Button{home.nativeAssistant()}label:{Label("Передать звук на стик",systemImage:"mic.fill")}
+                        Button{home.openPanel(.search)}label:{Label("Поиск Google через ADB",systemImage:"magnifyingglass")}
                     } else if home.d.kind == .projector {
                         Button{home.nativeAssistant()}label:{Label("Помощник проектора",systemImage:"mic.fill")}
                     }

@@ -203,16 +203,11 @@ enum SpokenAction:Equatable {
 
 struct ProjectorInput {
     let bytes:Data
-    let direct:String?
+    let ascii:Bool
     init?(_ text:String){
         guard (1...512).contains(text.utf8.count),!text.utf8.contains(0) else{return nil}
-        // User input always goes over stdin, never through shell source.
-        let ascii=text.utf8.allSatisfy{(32...126).contains($0) && $0 != 37}
-        bytes=Data((ascii ? text.replacingOccurrences(of:" ",with:"%s"):text).utf8)
-        direct=ascii ? """
-        text=$(dd bs=1 count=\(bytes.count) 2>/dev/null)
-        [ -n "$text" ] && input text "$text" && echo BEAM_DONE
-        """:nil
+        ascii=text.utf8.allSatisfy{(32...126).contains($0) && $0 != 37}
+        bytes=Data(text.utf8)
     }
     func pasteScript(size:Int)->String{
         let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
@@ -224,12 +219,15 @@ struct ProjectorInput {
         BEAM_INPUT=$(dd bs=1 count=\(bytes.count) 2>/dev/null; printf .)
         BEAM_INPUT=\u{24}{BEAM_INPUT%.}
         export BEAM_INPUT
-        result=$(CLASSPATH=\(file) app_process /system/bin BeamCatalog clipboard 2>&1)
-        unset BEAM_INPUT
+        result=$(BEAM_ASCII=\(ascii ? 1:0) CLASSPATH=\(file) app_process /system/bin BeamCatalog input 2>&1)
         case "$result" in
+          *BEAM_FIELD_OK*) echo BEAM_DONE ;;
+          *BEAM_PASSWORD*) echo BEAM_PASSWORD ;;
           *BEAM_CLIP_READY*) echo BEAM_CLIP_READY; input keyevent 279 && echo BEAM_DONE ;;
           *BEAM_CLIP_DENIED*) echo BEAM_CLIP_DENIED ;;
-          *) echo BEAM_CLIP_UNAVAILABLE ;;
+          *) if [ \(ascii ? 1:0) = 1 ]; then
+               input text "$(printf '%s' "$BEAM_INPUT" | sed 's/ /%s/g')" && echo BEAM_DONE
+             else echo BEAM_CLIP_UNAVAILABLE; fi ;;
         esac
         """
     }
@@ -331,17 +329,24 @@ struct TVSearchRequest {
     static let script="""
     IFS= read -r query || exit 1
     IFS= read -r url || exit 1
-    for pkg in com.google.android.katniss com.google.android.googlequicksearchbox; do
-      pm path "$pkg" 2>/dev/null | grep -q '^package:' || continue
-      for action in android.intent.action.SEARCH android.intent.action.WEB_SEARCH android.search.action.GLOBAL_SEARCH; do
-        if am start -W -a "$action" -p "$pkg" --es query "$query" 2>&1 | grep -q '^Status: ok'; then
-          echo BEAM_SEARCH_OK
-          exit 0
-        fi
-      done
-    done
-    if am start -W -a android.intent.action.VIEW -d "$url" 2>&1 | grep -q '^Status: ok'; then
-      echo BEAM_WEB_OK
+    focused() {
+      sleep 1
+      dumpsys window | grep 'mCurrentFocus=' | grep -Fq " $1/"
+    }
+    browser=$(cmd package resolve-activity --brief -a android.intent.action.VIEW -d https://example.invalid 2>/dev/null | tail -1 | cut -d/ -f1)
+    case "$browser" in
+      ""|android|com.google.android.googlequicksearchbox|*[!a-zA-Z0-9._]*) ;;
+      *) if am start -W -a android.intent.action.VIEW -p "$browser" -d "$url" 2>&1 | grep -q '^Status: ok' && focused "$browser"; then
+           echo BEAM_WEB_OK; exit 0
+         fi ;;
+    esac
+    pkg=com.google.android.katniss
+    pm path "$pkg" | grep -q ^package: || pkg=com.google.android.googlequicksearchbox
+    pm path "$pkg" | grep -q ^package: || exit 1
+    input keyevent 3
+    sleep 1
+    if am start -W -a android.intent.action.SEARCH -p "$pkg" --es query "$query" 2>&1 | grep -q '^Status: ok'; then
+      focused "$pkg" && echo BEAM_SEARCH_OK || input keyevent 3
     fi
     """
 }

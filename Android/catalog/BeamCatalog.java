@@ -1,3 +1,7 @@
+import android.app.UiAutomation;
+import android.os.Bundle;
+import android.os.HandlerThread;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -26,14 +30,54 @@ public final class BeamCatalog {
         bitmap.recycle();
         return Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
     }
+    // One authorized ADB operation. Do not dump the window or return field contents.
+    private static boolean setFocusedText(String text) {
+        if(android.os.Build.VERSION.SDK_INT<24)return false;
+        HandlerThread worker=new HandlerThread("BeamInput");
+        worker.start();
+        UiAutomation ui=null;
+        try {
+            Class<?> binder=Class.forName("android.app.IUiAutomationConnection");
+            Object connection=Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
+            ui=UiAutomation.class.getConstructor(Looper.class,binder).newInstance(worker.getLooper(),connection);
+            // FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES keeps Projectivy running.
+            UiAutomation.class.getMethod("connect",int.class).invoke(ui,1);
+            AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+            if(root==null)return false;
+            AccessibilityNodeInfo field=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if(field==null || !field.isEditable() || !field.isEnabled())return false;
+            if(field.isPassword()){
+                System.out.println("BEAM_PASSWORD");
+                return true;
+            }
+            Bundle args=new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text);
+            if(!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args))return false;
+            System.out.println("BEAM_FIELD_OK");
+            return true;
+        } catch(Exception unsupported) {
+            return false;
+        } finally {
+            if(ui!=null)try {UiAutomation.class.getMethod("disconnect").invoke(ui);} catch(Exception ignored) {}
+            worker.quitSafely();
+        }
+    }
     public static void main(String[] args)throws Exception {
         Looper.prepareMainLooper();
+        boolean input=args.length==1 && args[0].equals("input");
+        String text=input ? System.getenv("BEAM_INPUT") : null;
+        if(input){
+            if(text==null || text.isEmpty() || text.getBytes("UTF-8").length>512)return;
+            if(setFocusedText(text))return;
+            if("1".equals(System.getenv("BEAM_ASCII"))){
+                System.out.println("BEAM_KEYS");
+                return;
+            }
+        }
         Class<?> thread=Class.forName("android.app.ActivityThread");
         Object runtime=thread.getMethod("systemMain").invoke(null);
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
-        if(args.length==1 && args[0].equals("clipboard")){
-            String text=System.getenv("BEAM_INPUT");
-            if(text==null || text.isEmpty() || text.getBytes("UTF-8").length>512)return;
+        if(input){
             try {
                 Context shell=context.createPackageContext("com.android.shell",0);
                 android.content.ClipboardManager clipboard=(android.content.ClipboardManager)

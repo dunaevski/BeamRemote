@@ -211,7 +211,7 @@ struct InputSheet:View {
     private var hint:String {
         if panel == .search && home.d.kind != .apple {return "Запрос передаётся на ТВ через ADB."}
         switch home.d.kind {
-        case .projector:return "Кириллица и % заменят буфер обмена проектора. Не вводите пароли."
+        case .projector:return "Текст заменит содержимое поля. При вставке может измениться буфер обмена. Не вводите пароли."
         case .ya:return "Нужны Beam TV 3.0 и Android 13 или новее. Выберите текстовое поле на ТВ."
         default:return "Сначала выберите поле ввода в приложении на телевизоре."
         }
@@ -351,7 +351,13 @@ private final class VoiceConverter {
         }
         guard token==id,!Task.isCancelled else{return}
         guard permitted else{error="Разрешите микрофон в настройках iPhone.";return}
-        guard Stick.shared.requestVoice(id,host:host) else{error="Проверьте подключение стика.";return}
+        // Warm up the audio session before Google starts its listening timeout.
+        do {
+            let session=AVAudioSession.sharedInstance()
+            try session.setCategory(.record,mode:.measurement,options:[])
+            try session.setActive(true);ownsAudio=true
+        } catch {self.error=error.localizedDescription;stop();return}
+        guard Stick.shared.requestVoice(id,host:host) else{error="Проверьте подключение стика.";stop();return}
         for _ in 0..<35 {
             guard token==id,!Task.isCancelled else{return}
             if Stick.shared.voiceReady(id){break}
@@ -363,9 +369,6 @@ private final class VoiceConverter {
             stop();return
         }
         do {
-            let session=AVAudioSession.sharedInstance()
-            try session.setCategory(.record,mode:.measurement,options:[])
-            try session.setActive(true);ownsAudio=true
             let engine=AVAudioEngine(),node=engine.inputNode
             let format=node.outputFormat(forBus:0)
             guard let converter=VoiceConverter(format) else{throw BeamError.message("Микрофон недоступен.")}
@@ -413,6 +416,9 @@ struct StickVoiceSheet:View {
             Text(voice.listening ? "Говорите":"Голосовой поиск").font(.title2.bold())
             Text(voice.error.isEmpty ? (voice.listening ? "Звук с iPhone передаётся на стик.":"Открываю поиск на стике…"):voice.error)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            if !voice.error.isEmpty && home.d.usesADB {
+                Button("Поиск Google через ADB"){voice.stop();home.openPanel(.search)}
+            }
             Button(voice.listening ? "Завершить":"Закрыть"){voice.stop();dismiss()}
                 .buttonStyle(.borderedProminent).controlSize(.large)
         }.padding()

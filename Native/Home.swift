@@ -608,7 +608,7 @@ enum InputPanel:String,Identifiable {
 extension Home {
     func assistant(){
         if console != nil || d.kind == .ya {openPanel(.voice);return}
-        if d.kind == .stick && !d.usesADB {nativeAssistant();return}
+        if d.kind == .stick && (ready || !d.usesADB) {nativeAssistant();return}
         if d.kind == .projector && !d.projectorADB {warning="Для поиска Google подключите ADB проектора.";return}
         if d.kind == .apple && !ready {warning="Подключите Apple TV.";return}
         openPanel(.search)
@@ -618,19 +618,18 @@ extension Home {
         let device=d,token=epoch
         if device.kind == .apple {
             guard ready else{throw BeamError.message("Подключите Apple TV.")}
-            if !tv.keyboardFocused {
-                tv.launchApp(bundleID:"com.apple.TVSearch")
-                for _ in 0..<32 {
-                    try await Task.sleep(nanoseconds:150_000_000)
-                    guard token==epoch,inputPanel == .search else{throw CancellationError()}
-                    if tv.keyboardFocused {break}
-                }
-            }
-            guard tv.keyboardFocused else{
-                throw BeamError.message("Выберите поле поиска на Apple TV и нажмите «Вставить в поле».")
-            }
+            // MRP focus notifications can be absent while Companion text input works.
+            tv.launchApp(bundleID:"com.apple.TVSearch")
             tv.resetTextInputState()
-            tv.updateRemoteText(request.query)
+            // ItsytvCore only advances sentText after acquiring a text session.
+            // Reuse the same target without resetting it on retries.
+            for delay in [1200,900,1400] {
+                try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
+                guard token==epoch,inputPanel == .search else{throw CancellationError()}
+                guard ready else{throw BeamError.message("Apple TV отключился.")}
+                tv.updateRemoteText(request.query)
+                if tv.keyboardFocused {break}
+            }
         } else {
             guard device.usesADB || device.projectorADB else{throw BeamError.message("Подключите ADB для поиска Google.")}
             let client=try StickADB(device)

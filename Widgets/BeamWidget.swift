@@ -184,7 +184,7 @@ struct Dashboard:View {
                     } else {Text("Откройте Beam").font(.caption).foregroundStyle(.secondary)}
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
-        }.widgetURL(family == .accessoryCircular || family == .accessoryRectangular ? s.url():nil).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
+        }.widgetURL(family == .accessoryCircular || family == .accessoryRectangular ? (s.target==nil ? URL(string:"beamremote://remote"):s.url()):nil).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
     }
     @ViewBuilder func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
         let art=Image(systemName:icon).frame(maxWidth:.infinity,minHeight:32).background(.quaternary,in:Capsule())
@@ -273,7 +273,7 @@ private struct PlayerPanel:View {
         }.buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("Закрыть мини-плеер")
     }
     private var title:some View {
-        Text(context.isStale ? "Данные устарели":state.title)
+        Text(context.isStale ? context.attributes.deviceName:state.title)
             .font(.subheadline.weight(.semibold))
             .lineLimit(1).truncationMode(.tail).privacySensitive()
     }
@@ -281,29 +281,25 @@ private struct PlayerPanel:View {
         Button(intent:PlayerAction(context.attributes,command)) {
             Image(systemName:icon)
                 .font(.system(size:command=="play" ? 29:(apple ? 23:20),weight:.semibold))
-                .frame(width:56,height:44)
+                .frame(maxWidth:56,minHeight:44)
+                .foregroundStyle(command.hasPrefix("volume") ? Color.white.opacity(0.7):Color.white)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
     @ViewBuilder private var controls:some View {
-        if context.isStale {
-            Button(intent:PlayerAction(context.attributes,"refresh")) {
-                Label("Проверить воспроизведение",systemImage:"arrow.clockwise")
-                    .font(.subheadline.weight(.medium)).frame(height:44)
-            }.buttonStyle(.plain)
-        } else {
-            let seekable = !apple || state.clock?.elapsed != nil
-            HStack(spacing:18) {
-                if seekable {
-                    transport("backward",apple ? "gobackward.10":"backward.fill",
-                              apple ? "Назад на 10 секунд":"Перемотать назад")
-                }
-                transport("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
-                if seekable {
-                    transport("forward",apple ? "goforward.10":"forward.fill",
-                              apple ? "Вперёд на 10 секунд":"Перемотать вперёд")
-                }
+        let seekable = !apple || state.clock?.elapsed != nil
+        HStack(spacing:0) {
+            transport("volumedown","minus","Тише")
+            if seekable {
+                transport("backward",apple ? "gobackward.10":"backward.fill",
+                          apple ? "Назад на 10 секунд":"Перемотать назад")
             }
+            transport("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
+            if seekable {
+                transport("forward",apple ? "goforward.10":"forward.fill",
+                          apple ? "Вперёд на 10 секунд":"Перемотать вперёд")
+            }
+            transport("volumeup","plus","Громче")
         }
     }
 
@@ -375,6 +371,7 @@ struct BeamPlayerWidget:Widget {
             PlayerPanel(context:context).padding(.horizontal,16).padding(.vertical,10)
                 .activityBackgroundTint(Color(white:0.07))
                 .activitySystemActionForegroundColor(.white)
+                .widgetURL(URL(string:"beamremote://remote"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -389,11 +386,11 @@ struct BeamPlayerWidget:Widget {
             } compactLeading: {
                 Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill").foregroundStyle(.white)
             } compactTrailing: {
-                Image(systemName:context.isStale ? "clock":(context.state.playing ? "waveform":"pause.fill"))
+                Image(systemName:context.isStale ? "av.remote.fill":(context.state.playing ? "waveform":"pause.fill"))
                     .foregroundStyle(.white)
             } minimal: {
                 Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill").foregroundStyle(.white)
-            }
+            }.widgetURL(URL(string:"beamremote://remote"))
         }
     }
 }

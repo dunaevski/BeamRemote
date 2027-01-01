@@ -136,7 +136,7 @@ public final class BeamCatalog {
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Beam",text));
     }
     // Read only presentation metadata made available by active media sessions.
-    private static void playback(Context context) throws Exception {
+    private static void playback(Context context,String[] args) throws Exception {
         Context shell=context.createPackageContext("com.android.shell",0);
         android.media.session.MediaSessionManager service=(android.media.session.MediaSessionManager)
             shell.getSystemService(Context.MEDIA_SESSION_SERVICE);
@@ -153,7 +153,18 @@ public final class BeamCatalog {
             if(position>=0 && stamp>0 && speed>0)
                 position+=(long)(Math.max(0,android.os.SystemClock.elapsedRealtime()-stamp)*speed);
             String encoded=Base64.encodeToString(title.toString().getBytes("UTF-8"),Base64.NO_WRAP);
-            System.out.println("BEAM_MEDIA "+state.getState()+" "+position+" "+duration+" "+speed+" "+encoded);
+            boolean seek=(state.getActions() & android.media.session.PlaybackState.ACTION_SEEK_TO)!=0;
+            boolean rate=android.os.Build.VERSION.SDK_INT>=29 && (state.getActions() & android.media.session.PlaybackState.ACTION_SET_PLAYBACK_SPEED)!=0;
+            if(args.length==3){
+                if(!encoded.equals(args[2]))continue;
+                int value=Integer.parseInt(args[1]);
+                if(args[0].equals("seek") && seek && value>=0 && value<=duration)controller.getTransportControls().seekTo(value);
+                else if(args[0].equals("rate") && rate && value>=50 && value<=200)controller.getTransportControls().setPlaybackSpeed(value/100f);
+                else return;
+                System.out.println("BEAM_DONE");
+                return;
+            }
+            System.out.println("BEAM_MEDIA "+state.getState()+" "+position+" "+duration+" "+speed+" "+encoded+" "+((seek?1:0)+(rate?2:0)));
         }
     }
     public static void main(String[] args)throws Exception {
@@ -167,8 +178,8 @@ public final class BeamCatalog {
             System.out.flush();
             return;
         }
-        if(args.length==1 && args[0].equals("media")){
-            try {playback(context);} catch(Exception unavailable) { /* dumpsys fallback */ }
+        if((args.length==1 && args[0].equals("media")) || (args.length==3 && (args[0].equals("seek") || args[0].equals("rate")))){
+            try {playback(context,args);} catch(Exception unavailable) { /* dumpsys fallback */ }
             System.out.flush();
             return;
         }

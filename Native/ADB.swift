@@ -210,16 +210,101 @@ final class StickADB {
         throw Self.denied
     }
     #if !WIDGET
+    private func checked(_ script:String,input:Data=Data(),timeout:TimeInterval=10)async throws {
+        let reply=try await execute(script,input:input,inputTimeout:timeout)
+        guard ProjectorCommand.accepted(reply) else{throw BeamError.message("Устройство не подтвердило команду. Проверьте поддержку функции и доступ ADB.")}
+    }
+    func sleepTimer(minutes:Int,end:Int?=nil)async throws {
+        guard projectorMode else{throw Self.invalid}
+        if minutes==0 && end==nil {
+            try await checked("rm -f /data/local/tmp/beam-sleep.id && echo BEAM_DONE")
+            return
+        }
+        let token=UUID()
+        guard let script=RemoteTools.sleepScript(minutes:minutes,end:end,token:token) else{throw Self.invalid}
+        let input=Data(script.utf8)
+        try await checked("""
+        umask 077
+        cd /data/local/tmp || exit 1
+        f=beam-\(token.uuidString).sh
+        trap 'rm -f "$f"' EXIT
+        dd bs=1 count=\(input.count) of="$f" 2>/dev/null || exit 1
+        [ "$(wc -c < "$f")" -eq \(input.count) ] || exit 1
+        sh "$f" </dev/null >/dev/null 2>&1 &
+        pid=$!
+        sleep 1
+        kill -0 "$pid" && [ "$(cat beam-sleep.id)" = "\(token.uuidString)" ] && echo BEAM_DONE
+        """,input:input)
+    }
+    func openVideo(_ url:URL)async throws {
+        guard let link=RemoteTools.webLink(url) else{throw BeamError.message("Нужна ссылка HTTP или HTTPS.")}
+        let bytes=Data(link.utf8)
+        try await checked("""
+        url=$(dd bs=1 count=\(bytes.count) 2>/dev/null)
+        [ "${#url}" -eq \(bytes.count) ] || exit 1
+        am start -W -a android.intent.action.VIEW -d "$url" 2>&1 | grep -q '^Status: ok' && echo BEAM_DONE
+        """,input:bytes,timeout:18)
+    }
+    func diagnostics()async throws->[String] {
+        let reply=try await execute("""
+        head -n 1 /proc/stat
+        grep -E '^Mem(Total|Available|Free):' /proc/meminfo
+        echo "UP $(cat /proc/uptime)"
+        echo "TEMP $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+        df -h /data 2>/dev/null || df /data
+        sleep 1
+        head -n 1 /proc/stat
+        """,inputTimeout:8)
+        return RemoteTools.load(reply)
+    }
+    func manage(_ package:String,action:String)async throws {
+        guard RemoteTools.package(package) else{throw Self.invalid}
+        let script:String
+        switch action {
+        case "details":script="am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:"+package+" | grep -q '^Status: ok'"
+        case "stop":script="am force-stop "+package
+        case "remove":script="pm list packages -3 | grep -Fxq 'package:"+package+"' && pm uninstall "+package+" | grep -q '^Success'"
+        default:throw Self.invalid
+        }
+        try await checked(script+" && echo BEAM_DONE",timeout:25)
+    }
+    func upload(_ url:URL,progress:@escaping (Double)->Void)async throws->String {
+        let values=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
+        guard values.isRegularFile==true,let size=values.fileSize,size>0 else{throw BeamError.message("Выберите непустой файл.")}
+        let safe=String(url.lastPathComponent.prefix(80).map{"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-".contains($0) ? $0:"_"})
+        let name="Beam-"+UUID().uuidString.prefix(8)+"-"+safe
+        let result=try await execute("""
+        cd /sdcard/Download || exit 1
+        f=\(name)
+        trap 'rm -f "$f.part"' EXIT
+        [ ! -e "$f" ] && head -c \(size) > "$f.part" && [ "$(wc -c < "$f.part")" -eq \(size) ] && mv "$f.part" "$f" && echo BEAM_DONE
+        """,upload:(url,size),progress:progress)
+        guard ProjectorCommand.accepted(result) else{throw BeamError.message("Не удалось сохранить файл в Download.")}
+        return name
+    }
+    func adjust(_ value:Int,rate:Bool,title:String)async throws {
+        guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+              let data=try? Data(contentsOf:url),data.count<65536 else{throw Self.invalid}
+        let name=Data(title.utf8).base64EncodedString()
+        guard name.count<=560 else{throw Self.invalid}
+        try await checked("""
+        umask 077
+        f=/data/local/tmp/beam-\(UUID().uuidString).dex
+        trap 'rm -f "$f"' EXIT
+        dd bs=1 count=\(data.count) of="$f" 2>/dev/null && chmod 400 "$f" &&
+        CLASSPATH="$f" app_process /system/bin BeamCatalog \(rate ? "rate":"seek") \(value) \(name) 2>/dev/null
+        """,input:data)
+    }
     func install(_ apk:APKFile,progress:@escaping (Double)->Void)async throws {
         // PackageManager consumes exactly size bytes from stdin, no device-side file or user-supplied shell syntax.
-        let result=try await execute("pm install -r -S "+String(apk.size),apk:apk,progress:progress)
+        let result=try await execute("pm install -r -S "+String(apk.size),upload:(apk.url,apk.size),progress:progress)
         try APKFile.check(result)
     }
     #endif
-    private func execute(_ service:String,input:Data=Data(),inputTimeout:TimeInterval?=nil,apk:APKFile?=nil,progress:((Double)->Void)?=nil)async throws->String {
-        let file=try apk.map{try FileHandle(forReadingFrom:$0.url)}
+    private func execute(_ service:String,input:Data=Data(),inputTimeout:TimeInterval?=nil,upload:(url:URL,size:Int)?=nil,progress:((Double)->Void)?=nil)async throws->String {
+        let file=try upload.map{try FileHandle(forReadingFrom:$0.url)}
         defer {try? file?.close()}
-        let total=apk?.size ?? input.count
+        let total=upload?.size ?? input.count
         var lastProgress=0
         // Permit long transfers but bound idle time on a disconnected TV.
         func watchdog(_ seconds:TimeInterval)->DispatchWorkItem {
@@ -307,6 +392,7 @@ final class StickADB {
     func mediaKey(_ command:String)async throws {
         let code:Int
         switch command {
+        case "captions":code=175
         case "backward":code=89
         case "forward":code=90
         case "play":code=85

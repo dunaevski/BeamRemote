@@ -141,3 +141,19 @@ struct PlayerAction:LiveActivityIntent {
         return .result()
     }
 }
+
+#if !WIDGET
+struct SendVideoToBeam:AppIntent {
+    static var title:LocalizedStringResource="Открыть видео на проекторе"
+    static var description=IntentDescription("Открывает ссылку на проекторе текущей комнаты через ADB.")
+    static var openAppWhenRun:Bool=true
+    @Parameter(title:"Ссылка на видео") var url:URL
+    @MainActor func perform()async throws->some IntentResult {
+        let home=Home.shared
+        guard let device=home.room.projector(for:home.d) ?? home.room.devices.first(where:{$0.kind == .projector}),
+              device.projectorADB else{throw BeamError.message("В текущей комнате нужен проектор с ADB.")}
+        try await StickADB(device).openVideo(url)
+        return .result()
+    }
+}
+#endif

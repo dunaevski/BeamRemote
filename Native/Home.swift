@@ -31,7 +31,7 @@ import ItsytvCore
     @Published var apps=[Tile]()
     @Published var media:String?
     @Published private(set) var playbackClock:PlaybackClock?
-    private var playing:Bool?
+    @Published private(set) var playing:Bool?
     private var activePackage:String?
     @Published var current=""
     @Published var nearby=[String:String]()
@@ -307,10 +307,30 @@ import ItsytvCore
     private var playerObserver:Task<Void,Never>?
     private var playerMissingSince:Date?
     private var playerBusy=false
+    private var finalRefresh:Task<Void,Never>?
+    func leaveForeground(){
+        disconnect()
+        guard player != nil,d.projectorADB || d.usesADB else{return}
+        let device=d,token=epoch
+        let lease=UIApplication.shared.beginBackgroundTask(withName:"Beam playback"){[weak self] in
+            Task { @MainActor in self?.finalRefresh?.cancel() }
+        }
+        guard lease != .invalid else{return}
+        finalRefresh=Task {
+            defer {UIApplication.shared.endBackgroundTask(lease)}
+            for delay in [1,6,9] {
+                do {try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000_000)} catch {return}
+                guard token==epoch,player != nil,!Task.isCancelled else{return}
+                if !playerBusy {_=await refreshPlayback(device,token)}
+            }
+        }
+    }
     private var mediaTimer:Task<Void,Never>?
     private var mediaClient:StickADB?
     private var mediaDate:Date?
     private var lastTube:(device:UUID,host:String,title:String,clock:PlaybackClock)?
+    @Published private var mediaControls=0
+    private var smartTubePlaying=false
     private var needsDuration=false
     private var lastPanelRead=Date.distantPast
     @Published private(set) var projectorMediaStatus:String?
@@ -366,6 +386,8 @@ import ItsytvCore
                     lastTube=(device.id,device.host,item.title,clock)
                 }
             }
+            smartTubePlaying=item?.smartTube==true
+            mediaControls=item?.controls ?? 0
             needsDuration=item?.smartTube==true && item?.clock?.duration==nil
             let capture=needsDuration && (item?.title != media || (playing != item?.playing && lastPanelRead.timeIntervalSinceNow < -3))
             let message:String?=device.projectorADB && item==nil ? "Ничего не воспроизводится":nil
@@ -509,6 +531,8 @@ import ItsytvCore
         let id=d.id;house.edit(id,op)
     }
     func disconnect(){
+        finalRefresh?.cancel();finalRefresh=nil
+        mediaControls=0;smartTubePlaying=false
         widgetMedia?.cancel();widgetMedia=nil
         mediaTimer?.cancel();mediaTimer=nil;mediaClient?.cancel();mediaClient=nil;mediaDate=nil;projectorMediaStatus=nil;needsDuration=false;lastPanelRead = .distantPast
         cecTask?.cancel();cecTask=nil;wakeStatus="";projectorOffline=false;checkingProjector=false
@@ -1289,6 +1313,11 @@ extension Home {
             return
         }
         guard activity.attributes.deviceID==d.id,consoleID==nil else{closePlayer();return}
+        if command=="volumeup" || command=="volumedown" {
+            try await widgetVolume(d,command)
+            if d.projectorADB || d.usesADB {scheduleWidgetMedia(d)}
+            return
+        }
         guard ["play","forward","backward","refresh"].contains(command) else{return}
         // Serialize repeated taps so each seek uses the latest reported position.
         while playerBusy {
@@ -1327,7 +1356,52 @@ extension Home {
                 try await Task.sleep(nanoseconds:550_000_000)
             }
             guard d.id==device.id,token==epoch,playerSession==session else{return}
+            for _ in 0..<10 {
+                if mediaClient==nil && adb==nil {break}
+                try await Task.sleep(nanoseconds:120_000_000)
+            }
+            guard d.id==device.id,token==epoch,playerSession==session else{return}
             _=await refreshPlayback(device,token)
         }
+    }
+}
+
+extension Home {
+    var canScrub:Bool {
+        guard playbackClock?.duration != nil,playbackClock?.elapsed != nil else{return false}
+        return d.kind == .apple ? tv.mrpManager.supportedCommands.contains(.seekToPlaybackPosition):mediaControls & 1 != 0
+    }
+    var availableRates:[Float] {
+        if d.kind == .apple {return tv.mrpManager.playbackRates}
+        return mediaControls & 2 != 0 ? [0.5,0.75,1,1.25,1.5,1.75,2]:[]
+    }
+    var filmEnd:Int? {
+        guard d.projectorADB,smartTubePlaying,let clock=playbackClock,clock.rate==1,
+              let duration=clock.duration,duration<=604800,let elapsed=clock.position(at:Date()),duration>elapsed+3 else{return nil}
+        return Int(duration.rounded(.up))
+    }
+    func playerInput(_ command:String,value:Double=0)async throws {
+        let device=d,token=epoch
+        guard value.isFinite,value>=0,value<=1e9,let title=media else{return}
+        switch command {
+        case "seek":
+            guard canScrub,let total=playbackClock?.duration else{return}
+            if device.kind == .apple {tv.mrpManager.seekToPosition(min(total,value))}
+            else {try await StickADB(device).adjust(Int(min(total,value)*1000),rate:false,title:title)}
+        case "rate":
+            guard availableRates.contains(Float(value)) else{return}
+            if device.kind == .apple {tv.mrpManager.setRate(Float(value))}
+            else {try await StickADB(device).adjust(Int(value*100),rate:true,title:title)}
+        case "captions":try await StickADB(device).mediaKey(command)
+        case "forward","backward":
+            if device.kind == .apple {
+                if let target=playbackClock?.seekTarget(forward:command=="forward",at:Date()) {tv.mrpManager.seekToPosition(target)}
+            } else {try await StickADB(device).mediaKey(command)}
+        default:return
+        }
+        try await Task.sleep(nanoseconds:500_000_000)
+        guard token==epoch else{return}
+        if device.kind == .apple {tv.mrpManager.refreshNowPlaying()}
+        else {_=await refreshPlayback(device,token)}
     }
 }

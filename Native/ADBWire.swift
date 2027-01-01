@@ -502,6 +502,7 @@ struct AndroidPlayback:Equatable {
     let playing:Bool
     var clock:PlaybackClock?
     var smartTube=false
+    var controls=0
     static func panelQuery(file:String,size:Int)->String {
         """
         umask 077
@@ -529,12 +530,13 @@ struct AndroidPlayback:Equatable {
         var rich:AndroidPlayback?
         for line in reply.split(whereSeparator:{$0.isNewline}) where line.hasPrefix("BEAM_MEDIA ") {
             let fields=line.split(separator:" ")
-            guard fields.count==6,fields[1]=="2" || fields[1]=="3",
+            guard (6...7).contains(fields.count),fields[1]=="2" || fields[1]=="3",
                   let data=Data(base64Encoded:String(fields[5])),let title=String(data:data,encoding:.utf8),!title.isEmpty else{continue}
             let running=fields[1]=="3"
             let clock=PlaybackClock(elapsed:Double(fields[2]).map{$0/1000},duration:Double(fields[3]).map{$0/1000},
                                     rate:running ? Double(fields[4]) ?? 1:0)
-            let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock)
+            let flags=fields.count==7 && title.count<=160 ? Int(fields[6]) ?? 0:0
+            let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,controls:flags)
             if running {return item}
             if rich==nil {rich=item}
         }
@@ -716,4 +718,115 @@ struct TVSearchRequest {
       focused "$pkg" && echo BEAM_SEARCH_OK
     fi
     """
+}
+
+enum RemoteTools {
+    static func webLink(_ url:URL)->String? {
+        guard let scheme=url.scheme?.lowercased(),["http","https"].contains(scheme),
+              let host=url.host,!host.isEmpty,url.user==nil,url.password==nil,
+              url.absoluteString.utf8.count<=4096 else{return nil}
+        return url.absoluteString
+    }
+    static func package(_ id:String)->Bool {
+        id.utf8.count<256 && id.range(of:"^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$",options:.regularExpression) != nil
+        && !id.contains(where:{$0.isNewline})
+    }
+    static func load(_ reply:String)->[String] {
+        let lines=reply.components(separatedBy:.newlines)
+        func numbers(_ line:String)->[Double] {line.split(whereSeparator:{$0.isWhitespace}).compactMap{Double($0)}}
+        var result=[String]()
+        let samples=lines.filter{$0.hasPrefix("cpu ")}.map(numbers)
+        if let a=samples.first,let b=samples.last,a.count>=4,b.count>=4 {
+            let total=b.prefix(8).reduce(0,+)-a.prefix(8).reduce(0,+)
+            if total>0 {result.append(String(format:"Процессор  %.0f %%",max(0,min(100,100*(1-(b[3]-a[3])/total)))))}
+        }
+        func field(_ key:String)->Double? {lines.first{$0.hasPrefix(key)}.flatMap{numbers($0).first}}
+        if let total=field("MemTotal:"),let free=field("MemAvailable:") ?? field("MemFree:") {
+            result.append(String(format:"ОЗУ  %.0f из %.0f МБ занято",(total-free)/1024,total/1024))
+        }
+        if let seconds=field("UP "),seconds>=0,seconds<1e10 {
+            result.append("После запуска  "+String(Int(seconds)/3600)+" ч "+String(Int(seconds)/60%60)+" мин")
+        }
+        if let t=field("TEMP "),t>0,t<150000 {
+            result.append(String(format:"Термодатчик  %.1f °C",t>1000 ? t/1000:t))
+        }
+        if let disk=lines.first(where:{$0.contains("/data") && !$0.contains("Filesystem")}) {
+            result.append("Хранилище · всего / занято / свободно\n"+disk.split(whereSeparator:{$0.isWhitespace}).dropFirst().prefix(3).joined(separator:"   "))
+        }
+        return result
+    }
+
+    // Only numeric constants and a fresh token are inserted. Never execute media metadata.
+    static func sleepScript(minutes:Int,end:Int?,token:UUID)->String? {
+        guard [15,30,60].contains(minutes) && end==nil || minutes==0 && (1...604800).contains(end ?? 0) else{return nil}
+        return #"""
+        trap '' HUP
+        cd /data/local/tmp || exit 1
+        key=\#(token.uuidString)
+        current(){ [ "$(cat beam-sleep.id 2>/dev/null)" = "$key" ]; }
+        uptime(){ read up rest < /proc/uptime; now=${up%%.*}; }
+        uptime
+        deadline=$((now+\#(minutes*60)))
+        total=\#(end ?? 0)
+        if [ "$total" -gt 0 ]; then
+          deadline=$((now+total+14400))
+          near=0
+          sample(){
+            dumpsys media_session | while IFS= read -r line; do
+              case "$line" in
+                *"Sessions Stack"*) break;;
+                *"package="*) pkg=${line#*package=}; state=;;
+                *"state=PlaybackState"*) state=$line;;
+                *"metadata:"*"description="*|*"metadata="*"description="*)
+                  [ "$pkg" = org.smarttube.stable ] || continue
+                  echo "$state"
+                  title=${line#*description=}
+                  echo "${title%% • *}"
+                  break;;
+              esac
+            done
+          }
+        fi
+        if [ "$total" -gt 0 ]; then
+          original=$(sample | tail -n 1)
+          [ -n "$original" ] || exit 1
+        fi
+        echo "$key" > "beam-sleep.$key" && mv -f "beam-sleep.$key" beam-sleep.id || exit 1
+        while current; do
+          uptime
+          if [ "$total" -eq 0 ]; then
+            [ "$now" -lt "$deadline" ] || break
+          else
+            [ "$now" -lt "$deadline" ] || exit
+            dumpsys window | grep mCurrentFocus= | grep -q 'org[.]smarttube[.]stable/' || exit
+            reply=$(sample)
+            title=$(echo "$reply" | tail -n 1)
+            state=$(echo "$reply" | head -n 1)
+            if [ "$original" != "$title" ]; then
+              [ "$near" = 1 ] && [ -n "$title" ] && break
+              exit
+            fi
+            case "$state" in
+              *"{state=3,"*"speed=1.0,"*)
+                pos=${state#*, position=}; pos=${pos%%,*}
+                stamp=${state#*updated=}; stamp=${stamp%%[!0-9]*}
+                case "$pos$stamp" in *[!0-9]*) exit;; esac
+                [ -n "$pos" ] && [ -n "$stamp" ] && [ "$stamp" -gt 0 ] || exit
+                left=$((total-pos/1000-now+stamp/1000))
+                if [ "$left" -le 0 ]; then
+                  [ "$near" = 1 ] && break
+                  exit
+                fi
+                near=0
+                [ "$left" -gt 6 ] || near=1;;
+              *"{state=2,"*|*"{state=6,"*) near=0;;
+              *"{state=1,"*) [ "$near" = 1 ] && break; exit;;
+              *) exit;;
+            esac
+          fi
+          sleep 3 || exit
+        done
+        current && input keyevent 223
+        """#
+    }
 }

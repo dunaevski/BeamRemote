@@ -564,3 +564,39 @@ precondition(GroupPermission.allowed("group.test",profile:wrappedProfile)==true)
 precondition(GroupPermission.allowed("group.other",profile:wrappedProfile)==false)
 precondition(GroupPermission.allowed("group.test",profile:Data())==nil)
 print("Live Activity autostart, dismissal and signed profile group checks OK")
+
+precondition(RemoteTools.webLink(URL(string:"https://example.org/watch?a=1&b=2")!) != nil)
+for bad in ["file:///tmp/video","https://user:pass@example.org/","javascript:alert(1)","ftp://example.org/file"] {
+    precondition(RemoteTools.webLink(URL(string:bad)!)==nil)
+}
+precondition(RemoteTools.package("org.smarttube.stable"))
+for bad in ["--user","x.y; echo", "app.name\n","a.b c","com..example"] {precondition(!RemoteTools.package(bad))}
+let report320=RemoteTools.load("cpu  1 0 0 10 0\nMemTotal: 2048 kB\nMemAvailable: 1024 kB\nUP 3720.5 0\nTEMP 42000\n/dev/test 8G 3G 5G 38% /data\ncpu  2 0 0 11 0")
+precondition(report320.count==5 && report320[0].contains("50 %"))
+precondition(AndroidPlayback.parse("BEAM_MEDIA 3 62000 3640000 1.0 "+richTitle+" 3")?.controls==3)
+precondition(rich.controls==0)
+let timerID=UUID()
+precondition(RemoteTools.sleepScript(minutes:1,end:nil,token:timerID)==nil)
+precondition(RemoteTools.sleepScript(minutes:0,end:-1,token:timerID)==nil)
+func timerReply(_ minutes:Int,_ end:Int?,cancel:Bool=false)->String {
+    let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try! FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
+    defer {try? FileManager.default.removeItem(at:dir)}
+    let script=RemoteTools.sleepScript(minutes:minutes,end:end,token:timerID)!
+        .replacingOccurrences(of:"/data/local/tmp",with:dir.path)
+        .replacingOccurrences(of:"read up rest < /proc/uptime",with:"up=$testTime")
+    let mock="""
+    testTime=1693
+    sleep(){ testTime=$((testTime+\(end==nil ? 900:3))); \(cancel ? "rm -f beam-sleep.id":":"); }
+    input(){ echo "$* $testTime"; }
+    dumpsys(){ if [ "$1" = window ]; then echo 'mCurrentFocus=org.smarttube.stable/.Main'; else echo '\(tubeSession)'; fi; }
+
+    """
+    return shellReply(mock+script,Data())
+}
+for minutes in [15,30,60] {
+    precondition(timerReply(minutes,nil)=="keyevent 223 "+String(1693+minutes*60)+"\n")
+}
+precondition(timerReply(15,nil,cancel:true).isEmpty)
+precondition(timerReply(0,166).contains("keyevent 223"))
+print("Sleep schedules, cancellation, movie completion, device statistics, controls and URL validation OK")

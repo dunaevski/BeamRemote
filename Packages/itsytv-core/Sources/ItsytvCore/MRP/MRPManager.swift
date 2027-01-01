@@ -12,6 +12,19 @@ private let log = CoreLog(category: "MRP")
 @Observable
 public final class MRPManager {
     public var nowPlaying: NowPlayingState?
+    public private(set) var playbackRates:[Float]=[]
+    public func setRate(_ value:Float) {
+        guard playbackRates.contains(value) else{return}
+        var options=MRP_CommandOptions()
+        options.playbackRate=value
+        var command=MRP_SendCommandMessage()
+        command.command = .changePlaybackRate
+        command.options=options
+        var message=MRP_ProtocolMessage()
+        message.type = .sendCommandMessage
+        message.MRP_sendCommandMessage=command
+        tunnel?.send(message)
+    }
     public var supportedCommands: Set<MediaCommand> = []
     /// Preferred skip intervals per command, as reported by the active app.
     public var preferredSkipIntervals: [MediaCommand: Double] = [:]
@@ -57,6 +70,7 @@ public final class MRPManager {
             DispatchQueue.main.async {
                 self?.tunnel = nil
                 self?.nowPlaying = nil
+                self?.playbackRates = []
                 self?.supportedCommands = []
                 self?.preferredSkipIntervals = [:]
                 self?.onDisconnect?(error)
@@ -88,6 +102,7 @@ public final class MRPManager {
         artworkUnavailable = false
         currentContentIdentifier = nil
         nowPlaying = nil
+        playbackRates = []
         supportedCommands = []
         preferredSkipIntervals = [:]
         activeAppBundleID = nil
@@ -379,6 +394,7 @@ public final class MRPManager {
         if state.hasSupportedCommands {
             let infos = state.supportedCommands.supportedCommands
                 .filter { $0.hasEnabled && $0.enabled && $0.hasCommand }
+            let rates=infos.first{$0.command == .changePlaybackRate}?.supportedRates.filter{$0.isFinite && $0>0 && $0<=4} ?? []
             let cmds = infos.compactMap { MediaCommand($0.command) }
             var intervals: [MediaCommand: Double] = [:]
             for info in infos {
@@ -393,6 +409,7 @@ public final class MRPManager {
                 log.info("MRP skip intervals: \(intervals.map { "\($0.key): \($0.value)s" }.joined(separator: ", "))")
             }
             DispatchQueue.main.async {
+                self.playbackRates=Array(Set(rates)).sorted()
                 self.supportedCommands = Set(cmds)
                 self.preferredSkipIntervals = intervals
                 if cmds.isEmpty {

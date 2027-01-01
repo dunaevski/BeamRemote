@@ -32,6 +32,9 @@ struct RemoteSettings:View {
                             .buttonStyle(.borderless).accessibilityLabel("Подключить заново")
                     }
                 }
+                if home.d.projectorADB || home.d.usesADB {
+                    NavigationLink {AndroidTools(device:home.d,tiles:home.tiles)} label:{Label("Управление устройством",systemImage:"cpu")}
+                }
                 Section("Персонализация"){
                     NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
                     Button{library=true}label:{Label("Приложения и порядок",systemImage:"square.grid.2x2.fill")}
@@ -41,43 +44,6 @@ struct RemoteSettings:View {
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
             .sheet(isPresented:$library){Library(home:home)}
             .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
-        }
-    }
-}
-
-private struct WidgetAccess:View {
-    private let group=Bundle.main.object(forInfoDictionaryKey:"BeamGroup") as? String ?? ""
-    @State private var appProfile:Bool?
-    @State private var widgetProfile:Bool?
-    @State private var missingWidget=false
-    private func permission(_ url:URL)->Bool? {
-        guard let data=try? Data(contentsOf:url.appendingPathComponent("embedded.mobileprovision")) else{return nil}
-        return GroupPermission.allowed(group,profile:data)
-    }
-    private func status(_ value:Bool?)->String {
-        guard let value else{return "Нет данных"}
-        return value ? "Разрешена":"Не разрешена"
-    }
-    var body:some View {
-        Section {
-            LabeledContent("Общая группа",value:Snapshot.shared==nil ? "Недоступна":"Доступна Beam")
-            DisclosureGroup("Проверка подписи") {
-                Text(group).font(.footnote.monospaced()).textSelection(.enabled)
-                LabeledContent("Профиль Beam",value:status(appProfile))
-                LabeledContent("Профиль виджета",value:missingWidget ? "Нет расширения":status(widgetProfile))
-                Text("При подписи сохраните BeamWidgets.appex. Оба профиля и обе подписи должны разрешать указанную группу. Профиль без группы нужно заменить или перевыпустить.").font(.footnote)
-            }
-        } header:{Text("Виджеты")} footer:{
-            if Snapshot.shared==nil {
-                Text("Без общей группы кнопки виджета работают через Beam. Название и время видео доступны в мини-плеере.")
-            } else {
-                Text("Виджет получает выбранный пульт из Beam. При первом чтении медиаданных подтвердите доступ ADB на проекторе.")
-            }
-        }.onAppear {
-            appProfile=permission(Bundle.main.bundleURL)
-            let widget=Bundle.main.bundleURL.appendingPathComponent("PlugIns/BeamWidgets.appex")
-            missingWidget = !FileManager.default.fileExists(atPath:widget.path)
-            widgetProfile=permission(widget)
         }
     }
 }
@@ -109,7 +75,6 @@ struct SettingsScreen:View {
                 } header:{Text("Воспроизведение")} footer:{
                     Text("Когда Beam открыт и видео играет, название и кнопки управления появляются на экране блокировки и в Dynamic Island. Крестик скрывает мини-плеер до следующего видео.")
                 }
-                WidgetAccess()
                 Section("О приложении"){
                     LabeledContent("Версия",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")
                     LabeledContent("Сборка",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")
@@ -635,6 +600,104 @@ struct ProjectorSetup:View {
             .onDisappear{reset()}
             .navigationTitle("ADB проектора").navigationBarTitleDisplayMode(.inline)
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("Закрыть"){dismiss()}}}
+        }
+    }
+}
+
+private struct AndroidTools:View {
+    let device:Device
+    let tiles:[Tile]
+    @State private var busy=false
+    @State private var progress:Double?
+    @State private var metrics=[String]()
+    @State private var message=""
+    @State private var link=""
+    @State private var picker=false
+    @State private var selected:Tile?
+    @State private var action=""
+    @State private var confirm=false
+    @State private var removed=Set<String>()
+    private func run(_ operation:@escaping (StickADB)async throws->String){
+        guard !busy else{return}
+        busy=true;message=""
+        Task { @MainActor in
+            defer {busy=false;progress=nil}
+            do {message=try await operation(StickADB(device))}
+            catch {message=error.localizedDescription}
+        }
+    }
+    private func reload(){
+        run {client in
+            metrics=try await client.diagnostics()
+            return metrics.isEmpty ? "Нет данных от устройства":""
+        }
+    }
+    private func transfer(_ url:URL){
+        run {client in
+            let access=url.startAccessingSecurityScopedResource()
+            defer {if access {url.stopAccessingSecurityScopedResource()}}
+            progress=0
+            let name=try await client.upload(url){value in
+                Task { @MainActor in if busy {progress=value} }
+            }
+            return "Файл сохранён в Download/"+name
+        }
+    }
+    private func manage(_ tile:Tile,_ command:String){
+        run {client in
+            try await client.manage(tile.id,action:command)
+            if command=="remove" {removed.insert(tile.id);return tile.name+" удалено"}
+            if command=="stop" {return tile.name+" остановлено"}
+            return "Открыта карточка на ТВ. В разделе хранилища выберите «Очистить кеш»."
+        }
+    }
+    var body:some View {
+        List {
+            Section("Состояние") {
+                ForEach(metrics,id:\.self){Text($0).monospacedDigit()}
+                Button("Обновить показатели"){reload()}
+            }
+            Section("Передача") {
+                Button("Отправить файл в Download"){picker=true}
+                TextField("https://…",text:$link).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Открыть ссылку на ТВ"){
+                    if let url=URL(string:link) {run {client in try await client.openVideo(url);return "Ссылка отправлена"}}
+                }.disabled(URL(string:link).flatMap(RemoteTools.webLink)==nil)
+                if device.projectorADB {
+                    Text("Для меню «Поделиться» создайте в «Командах» команду «Открыть видео на проекторе». Передайте ей входной URL и включите показ в меню «Поделиться».").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Section("Приложения") {
+                ForEach(tiles.filter{RemoteTools.package($0.id) && !removed.contains($0.id)}){tile in
+                    Menu {
+                        Button("Хранилище и кеш на ТВ"){manage(tile,"details")}
+                        Button("Остановить",role:.destructive){selected=tile;action="stop";confirm=true}
+                        Button("Удалить",role:.destructive){selected=tile;action="remove";confirm=true}
+                    } label:{HStack{Text(tile.name);Spacer();Image(systemName:"ellipsis.circle")}}
+                }
+            }
+        }.disabled(busy)
+        .safeAreaInset(edge:.bottom) {
+            if busy || !message.isEmpty {
+                VStack {
+                    if busy {
+                        if let progress {ProgressView(value:progress)} else {ProgressView()}
+                    } else {Text(message).font(.footnote)}
+                }.padding().frame(maxWidth:.infinity).background(.regularMaterial)
+            }
+        }
+        .navigationTitle(device.name).navigationBarTitleDisplayMode(.inline)
+        .task {reload()}
+        .fileImporter(isPresented:$picker,allowedContentTypes:[.data]){result in
+            do {transfer(try result.get())} catch {message=error.localizedDescription}
+        }
+        .alert(action=="remove" ? "Удалить приложение?":"Остановить приложение?",isPresented:$confirm){
+            Button("Отмена",role:.cancel){}
+            Button(action=="remove" ? "Удалить":"Остановить",role:.destructive){
+                if let selected {manage(selected,action)}
+            }
+        } message:{
+            Text((selected?.name ?? "")+" · "+device.name+(action=="remove" ? "\nДанные приложения на устройстве будут удалены.":"\nВоспроизведение может прерваться."))
         }
     }
 }

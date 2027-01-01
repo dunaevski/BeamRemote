@@ -157,6 +157,8 @@ struct Console:View {
     @Environment(\.scenePhase) private var phase
     @Namespace private var selection
     @State private var power=false
+    @State private var playerSheet=false
+    @State private var sleepSheet=false
     @State private var general=false
     @State private var settings=false
     @State private var feedback=0
@@ -227,10 +229,14 @@ struct Console:View {
             UIApplication.shared.isIdleTimerDisabled = value == .active
             if value != .active {home.endHold()}
             if value == .active && !settings && !general && !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}
-            if value == .background {home.disconnect()}
+            if value == .background {home.leaveForeground()}
         }
         .onOpenURL { url in
             guard url.scheme=="beamremote" else{return}
+            if url.host=="remote" {
+                home.showLibrary=false;general=false;settings=false;playerSheet=false;sleepSheet=false;home.closeInput()
+                return
+            }
             if url.host=="projector",let host=Snapshot.localHost(url.lastPathComponent),
                let device=home.dockDevices.first(where:{$0.kind == .projector && $0.host==host}) {
                 general=false;settings=false;home.showLibrary=false;home.select(device.id)
@@ -257,6 +263,8 @@ struct Console:View {
                     .presentationDetents(panel == .keyboard ? [.height(180),.large]:[.medium,.large])
             }
         }
+        .sheet(isPresented:$playerSheet){ExpandedPlayer(home:home).presentationDetents([.medium,.large])}
+        .sheet(isPresented:$sleepSheet){SleepPanel(home:home,device:home.d).presentationDetents([.medium,.large])}
         .sheet(isPresented:$general){SettingsScreen(home:home)}
         .sheet(isPresented:$settings){
             if let console=home.console {DeviceEditor(home:home,value:console)}
@@ -265,6 +273,7 @@ struct Console:View {
         .sheet(isPresented:$home.showLibrary){Library(home:home)}
         .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
             if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
+            if home.d.projectorADB {Button("Таймер сна"){sleepSheet=true}}
             Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}
             Button("Отмена",role:.cancel){}
         }
@@ -348,13 +357,17 @@ struct Console:View {
         HStack {
             Button{general=true}label:{Image(systemName:"gearshape.fill").frame(width:44,height:44)}
                 .buttonStyle(.plain).accessibilityLabel("Общие настройки")
-            Button{settings=true}label:{
-                VStack(spacing:3){
+            VStack(spacing:3){
+                Button{settings=true}label:{
+                    VStack(spacing:3){
                     Text(home.room.name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     HStack(spacing:5){
                         Text(home.console?.name ?? home.d.name).font(.headline).lineLimit(1)
                         Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                     }
+                    }.frame(maxWidth:.infinity).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
+                VStack(spacing:3) {
                     if home.projectorWaiting {
                         Text(home.wakeStatus.isEmpty ? "Подключаюсь к проектору…":home.wakeStatus)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -370,8 +383,10 @@ struct Console:View {
                             }
                         }
                     }
-                }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
+                }.contentShape(Rectangle()).onTapGesture {
+                    if home.media != nil && home.console==nil {playerSheet=true} else {settings=true}
+                }
+            }.frame(maxWidth:.infinity,minHeight:48)
             if home.console != nil {
                 Button{home.openPanel(.voice)}label:{Image(systemName:"mic.fill").frame(width:44,height:44)}
                     .accessibilityLabel("Голосовая команда")
@@ -1066,5 +1081,119 @@ struct SourceIcon:View {
                 }
             }.padding(.vertical,4)
         }
+    }
+}
+
+private struct ExpandedPlayer:View {
+    @ObservedObject var home:Home
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft:Double?
+    @State private var message=""
+    @State private var busy=false
+    private func send(_ action:String,_ value:Double=0){
+        guard !busy else{return}
+        message="";busy=true
+        Task {
+            defer {busy=false;draft=nil}
+            do {try await home.playerInput(action,value:value)}
+            catch {message=error.localizedDescription}
+        }
+    }
+    @ViewBuilder private func time(_ clock:PlaybackClock,_ date:Date)->some View {
+        if let total=clock.duration,let elapsed=clock.position(at:date) {
+            let position=min(total,draft ?? elapsed)
+            VStack(spacing:4) {
+                if home.canScrub {
+                    Slider(value:Binding(get:{position},set:{draft=$0}),in:0...total,onEditingChanged:{editing in
+                        if !editing,let draft {send("seek",draft)}
+                    }).disabled(busy).accessibilityLabel("Позиция видео")
+                } else {ProgressView(value:position,total:total)}
+                HStack {Text(PlaybackClock.format(position));Spacer();Text(PlaybackClock.format(total))}
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        } else {Text(clock.label(at:date)).monospacedDigit().foregroundStyle(.secondary)}
+    }
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing:20) {
+                    Text(home.media ?? "Воспроизведение завершено").font(.title3.bold()).multilineTextAlignment(.center)
+                    if let clock=home.playbackClock {
+                        TimelineView(.periodic(from:.now,by:1)){tick in time(clock,tick.date)}
+                    }
+                    HStack(spacing:28) {
+                        Button {send("backward")} label:{Image(systemName:home.d.kind == .apple ? "gobackward.10":"backward.fill").frame(width:48,height:48)}
+                            .accessibilityLabel("Назад")
+                        Button {home.press("play")} label:{
+                            Image(systemName:home.playing==true ? "pause.fill":"play.fill")
+                                .font(.largeTitle).frame(width:68,height:68).background(.quaternary,in:Circle())
+                        }.accessibilityLabel(home.playing==true ? "Пауза":"Продолжить")
+                        Button {send("forward")} label:{Image(systemName:home.d.kind == .apple ? "goforward.10":"forward.fill").frame(width:48,height:48)}
+                            .accessibilityLabel("Вперёд")
+                    }.font(.title2).buttonStyle(.plain).disabled(busy || home.media==nil)
+                    HStack {
+                        Button {home.press("volumedown")} label:{Image(systemName:"minus").frame(width:52,height:44)}
+                        Spacer()
+                        Text(home.volume.isEmpty ? "Громкость":home.volume).font(.subheadline)
+                        Spacer()
+                        Button {home.press("volumeup")} label:{Image(systemName:"plus").frame(width:52,height:44)}
+                    }.background(.quaternary,in:Capsule()).buttonStyle(.plain)
+                    HStack {
+                        if !home.availableRates.isEmpty {
+                            Menu("Скорость") {
+                                ForEach(home.availableRates,id:\.self){rate in
+                                    Button(String(format:"%g×",Double(rate))){send("rate",Double(rate))}
+                                }
+                            }
+                        }
+                        if home.d.projectorADB || home.d.usesADB {
+                            Button("Субтитры"){send("captions")}.accessibilityHint("Кнопка субтитров Android, если поддерживается плеером")
+                        }
+                    }.buttonStyle(.bordered).disabled(busy)
+                    if busy {ProgressView()}
+                    if !message.isEmpty {Text(message).font(.footnote)}
+                }.padding(.horizontal,26).padding(.vertical,12)
+            }
+            .navigationTitle(home.d.name).navigationBarTitleDisplayMode(.inline)
+            .toolbar{Button("Готово"){dismiss()}}
+        }.onChange(of:home.d.id){_,_ in dismiss()}.onChange(of:home.media){_,title in
+            draft=nil
+            if title==nil {dismiss()}
+        }
+    }
+}
+
+private struct SleepPanel:View {
+    @ObservedObject var home:Home
+    let device:Device
+    @Environment(\.dismiss) private var dismiss
+    @State private var busy=false
+    @State private var status=""
+    private func set(_ minutes:Int,end:Int?=nil){
+        busy=true
+        Task {
+            defer {busy=false}
+            do {
+                try await StickADB(device).sleepTimer(minutes:minutes,end:end)
+                status=end != nil ? "Режим сна в конце видео":minutes==0 ? "Таймер отменён":"Режим сна через "+String(minutes)+" мин"
+            } catch {status=error.localizedDescription}
+        }
+    }
+    var body:some View {
+        NavigationStack {
+            List {
+                Section(device.name) {
+                    ForEach([15,30,60],id:\.self){minutes in
+                        Button("Через "+String(minutes)+" мин"){set(minutes)}
+                    }
+                    if let end=home.filmEnd {Button("После окончания видео"){set(0,end:end)}}
+                    Button("Отменить таймер",role:.destructive){set(0)}
+                } footer:{
+                    Text("Проектор получит команду сна по ADB. Новый таймер заменяет предыдущий. Для завершения по ролику нужны SmartTube, известная длительность и скорость 1×.")
+                }
+                if busy {ProgressView()} else if !status.isEmpty {Text(status)}
+            }.disabled(busy).navigationTitle("Таймер сна").navigationBarTitleDisplayMode(.inline)
+            .toolbar {Button("Готово"){dismiss()}}
+        }.onChange(of:home.d.id){_,_ in dismiss()}
     }
 }

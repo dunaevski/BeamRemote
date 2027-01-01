@@ -507,3 +507,35 @@ precondition(clock.seekTarget(forward:true,at:start.addingTimeInterval(3576))==3
 precondition(PlaybackClock(elapsed:3,duration:nil,rate:0)?.seekTarget(forward:false,at:Date())==0)
 precondition(PlaybackClock(elapsed:nil,duration:20,rate:0)?.seekTarget(forward:true,at:Date())==nil)
 print("Mini-player seek targets, pause and media boundaries OK")
+let panelMock="""
+dumpsys(){ echo 'mCurrentFocus=Window{123 u0 org.smarttube.stable/.Main}'; }
+uiautomator(){ echo '<node text="ignored" resource-id="other"/><node text="2:39" resource-id="org.smarttube.stable:id/current_time"/><node text="6:38" resource-id="org.smarttube.stable:id/total_time"/>'; }
+
+"""
+let panelTimes=shellReply(panelMock+AndroidPlayback.panelQuery,Data())
+precondition(!panelTimes.contains("ignored"))
+let timedTube=projectorPlayback("org.smarttube.stable",panelTimes+"\n"+tubePaused)!
+precondition(timedTube.clock?.label(at:Date())=="2:39 / 6:38")
+var resumedTube=tube
+resumedTube.reuseDuration(title:timedTube.title,clock:timedTube.clock)
+precondition(resumedTube.clock?.duration==398)
+var otherTube=tube
+otherTube.reuseDuration(title:"Другой ролик",clock:timedTube.clock)
+precondition(otherTube.clock?.duration==nil)
+precondition(projectorPlayback("org.smarttube.stable",panelTimes.replacingOccurrences(of:"2:39",with:"0:00")+"\n"+tubePaused)?.clock?.duration==nil)
+precondition(projectorPlayback("org.smarttube.stable",panelTimes.replacingOccurrences(of:"6:38",with:"1:06:38")+"\n"+tubePaused)?.clock?.duration==3998)
+print("SmartTube panel time filtering, matching and duration reuse OK")
+let externalWindow="mCurrentFocus=Window{u0 com.xiaomi.mitv.tvplayer/.ExternalSourceActivity}\n"
+precondition(ProjectorSource.input(externalWindow+"mActivePortId: 3")==3)
+precondition(ProjectorSource.input(externalWindow+"mActiveRoutingPath: 0x2100")==2)
+precondition(ProjectorSource.input(externalWindow+"mActiveSource: (0x04, 0x1000)")==1)
+precondition(ProjectorSource.input(externalWindow+"mActivePortId: -1")==nil)
+precondition(ProjectorSource.input("mCurrentFocus=null\nmActivePortId: 2")==nil)
+precondition(ProjectorSource.input("mCurrentFocus=Window{u0 launcher/.Home}\nmActivePortId: 3")==0)
+let connectedTV=Device(.apple,input:3,receiver:display.id)
+let otherRoomStick=Device(.stick,input:1,receiver:UUID())
+let activeRoom=Room(name:"Test",devices:[display,connectedTV,otherRoomStick])
+precondition(activeRoom.remote(for:display,input:3).id==connectedTV.id)
+precondition(activeRoom.remote(for:display,input:1).id==display.id)
+precondition(activeRoom.remote(for:display,input:0).id==display.id)
+print("HDMI focus, routing paths, room isolation and projector fallback OK")

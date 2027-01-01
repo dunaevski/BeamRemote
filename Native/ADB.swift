@@ -315,6 +315,11 @@ final class StickADB {
         let result=try await execute("input keyevent \(code) && echo BEAM_DONE",inputTimeout:5)
         guard ProjectorCommand.accepted(result) else{throw Self.invalid}
     }
+    func activeInput()async throws->Int? {
+        guard projectorMode else{return nil}
+        let reply=try await execute(ProjectorSource.query,inputTimeout:4)
+        return ProjectorSource.input(reply)
+    }
     func verifyProjector()async throws {
         guard projectorMode else{throw Self.invalid}
         let result=try await execute("echo BEAM_READY")
@@ -365,16 +370,19 @@ final class StickADB {
         guard ProjectorCommand.accepted(result) else{throw BeamError.message("Удерживайте «Меню» → More settings.")}
     }
     #endif
-    func nowPlaying()async throws->AndroidPlayback? {
+    func nowPlaying(readPanel:Bool=false)async throws->AndroidPlayback? {
         if projectorMode {
             // Xiaomi Android 6 grants shell DUMP but not MEDIA_CONTENT_CONTROL.
+            // Only request the two time fields when SmartTube is in front.
+            let panel=readPanel ? AndroidPlayback.panelQuery:""
             let query="""
+            \(panel)
             echo "BEAM_UP $(cat /proc/uptime)"
             dumpsys window | grep mCurrentFocus=
             dumpsys media_session | grep -E '^[[:space:]]*(Sessions Stack|package=|active=|state=PlaybackState|metadata[:=])'
             echo BEAM_END
             """
-            let reply=try await execute(query,inputTimeout:4)
+            let reply=try await execute(query,inputTimeout:readPanel ? 8:4)
             guard reply.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("BEAM_END") else{throw Self.invalid}
             return AndroidPlayback.parseProjector(reply)
         }

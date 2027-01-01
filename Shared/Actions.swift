@@ -3,26 +3,6 @@ import WidgetKit
 import AppIntents
 import ActivityKit
 
-struct RoomChoice:AppEntity {
-    static var typeDisplayRepresentation:TypeDisplayRepresentation = "Комната"
-    static var defaultQuery=RoomQuery()
-    let id:String
-    let name:String
-    var displayRepresentation:DisplayRepresentation { DisplayRepresentation(title:"\(name)") }
-}
-struct RoomQuery:EntityQuery {
-    func entities(for identifiers:[String]) async throws->[RoomChoice] {
-        try await suggestedEntities().filter{identifiers.contains($0.id)}
-    }
-    func suggestedEntities()async throws->[RoomChoice] {
-        Snapshot.rooms.map{RoomChoice(id:$0.id.uuidString,name:$0.name)}
-    }
-}
-struct SelectRoom:WidgetConfigurationIntent {
-    static var title:LocalizedStringResource="Пульт комнаты"
-    @Parameter(title:"Комната") var room:RoomChoice?
-}
-
 struct BeamAction:AppIntent {
     static var title:LocalizedStringResource="Управлять через Beam"
     static var openAppWhenRun:Bool=true

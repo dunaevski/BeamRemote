@@ -9,7 +9,7 @@ from pathlib import Path
 from verify_ipa import verify
 
 
-def fixture(widget=True, suffix=".widgets"):
+def fixture(widget=True, suffix=".widgets", version=None, widget_binary=b"fixture"):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.write("Android/catalog/BeamCatalog.dex","Payload/Beam.app/BeamCatalog.dex")
@@ -22,8 +22,10 @@ def fixture(widget=True, suffix=".widgets"):
             prefix = "Payload/Beam.app/" + folder
             info = plistlib.loads(Path(source).read_bytes())
             info.update(CFBundleIdentifier=identifier, CFBundleExecutable=executable, BeamGroup="group.local.beam.xiaomiremote")
+            if version:
+                info["CFBundleShortVersionString"]=version
             archive.writestr(prefix + "Info.plist", plistlib.dumps(info))
-            archive.writestr(prefix + executable, b"fixture")
+            archive.writestr(prefix + executable, widget_binary if folder else b"fixture")
     return buf
 
 
@@ -49,6 +51,12 @@ class TestPackaging(unittest.TestCase):
 
     def test_widget(self):
         verify(fixture())
+
+    def test_old_widget(self):
+        with self.assertRaisesRegex(ValueError, "Outdated IPA"):
+            verify(fixture(version="3.14"))
+        with self.assertRaisesRegex(ValueError, "Old widget IP prompt"):
+            verify(fixture(widget_binary="Укажите IP Xiaomi в настройках виджета".encode()))
 
     def test_missing_extension(self):
         with self.assertRaises(KeyError):

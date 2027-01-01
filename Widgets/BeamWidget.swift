@@ -51,14 +51,20 @@ private enum DirectMedia {
         if let stamp=row.mediaUpdated ?? row.updated,stamp.timeIntervalSinceNow > -12,stamp > (refreshed ?? .distantPast) {
             return row
         }
+        let readPanel=(refreshed?.timeIntervalSinceNow ?? -60) > -30
+        cache.removeObject(forKey:key)
         var result=row
         var device=Device(.projector,host:host)
         device.adbPort=port
         do {
-            var item=try await StickADB(device,background:true).nowPlaying()
+            var item=try await StickADB(device,background:true).nowPlaying(readPanel:readPanel)
             if item==nil {
                 try await Task.sleep(nanoseconds:1_000_000_000)
                 item=try await StickADB(device,background:true).nowPlaying()
+            }
+            // Only reuse a duration after a fresh session confirms the title and device.
+            if let previous=Snapshot.rooms.first(where:{$0.target==row.target && $0.projectorHost==host && $0.projectorPort==port}) {
+                item?.reuseDuration(title:previous.media,clock:previous.playbackClock)
             }
             result.media=item?.title;result.playing=item?.playing
             result.playbackClock=item?.clock
@@ -77,28 +83,34 @@ struct Entry:TimelineEntry {
     var date:Date
     let data:Snapshot
 }
-struct Provider:AppIntentTimelineProvider {
+struct Provider:TimelineProvider {
     func placeholder(in context:Context)->Entry{Entry(date:Date(),data:.empty)}
-    func snapshot(for configuration:SelectRoom,in context:Context)async->Entry {
-        let rooms=Snapshot.rooms
-        let id=configuration.room?.id ?? Snapshot.shared?.string(forKey:"lastRoom")
-        if let selected=Snapshot.selection(rooms,id:id,pinned:configuration.room != nil) {
-            let now=Date()
-            return Entry(date:now,data:selected.fresh(at:now))
-        }
-        return Entry(date:Date(),data:.empty)
+    private func current()->Entry {
+        let now=Date()
+        let id=Snapshot.shared?.string(forKey:"lastRoom")
+        let row=Snapshot.selection(Snapshot.rooms,id:id,pinned:false) ?? .empty
+        return Entry(date:now,data:row.fresh(at:now))
     }
-    func timeline(for configuration:SelectRoom,in context:Context)async->Timeline<Entry>{
-        var row=await snapshot(for:configuration,in:context)
-        if !context.isPreview,row.data.projectorPort != nil {
-            let data=await DirectMedia.update(row.data)
-            row=Entry(date:Date(),data:data)
+    func getSnapshot(in context:Context,completion:@escaping (Entry)->Void) {
+        completion(current())
+    }
+    func getTimeline(in context:Context,completion:@escaping (Timeline<Entry>)->Void) {
+        Task {
+            var row=current()
+            if !context.isPreview,row.data.projectorPort != nil {
+                let data=await DirectMedia.update(row.data)
+                // A slow ADB reply must not replace a newly selected remote.
+                let latest=current()
+                if latest.data.target==row.data.target && latest.data.updated==row.data.updated {
+                    row=Entry(date:Date(),data:data)
+                } else {row=latest}
+            }
+            var entries=[row]
+            if let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
+                entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry)))
+            }
+            completion(Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(row.data.projectorPort != nil ? 45:900))))
         }
-        var entries=[row]
-        if let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
-            entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry)))
-        }
-        return Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(row.data.projectorPort != nil ? 45:900)))
     }
 }
 struct Dashboard:View {
@@ -125,22 +137,25 @@ struct Dashboard:View {
                     if let date=s.updated {
                         Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
                             .font(.subheadline).lineLimit(2).privacySensitive()
-                        if s.projectorHost != nil {
-                            if let clock=s.playbackClock,let elapsed=clock.elapsed {
-                                HStack(spacing:4) {
-                                    if let playing=s.playing {Image(systemName:playing ? "play.fill":"pause.fill")}
+                        if let clock=s.playbackClock {
+                            HStack(spacing:4) {
+                                if let playing=s.playing {Image(systemName:playing ? "play.fill":"pause.fill")}
+                                if let elapsed=clock.elapsed,clock.rate==1,let expiry=s.mediaExpiry {
                                     let start=clock.stamp.addingTimeInterval(-elapsed)
-                                    if clock.rate==1,let expiry=s.mediaExpiry,expiry>start {
-                                        Text(timerInterval:start...expiry,countsDown:false)
-                                    } else {
-                                        Text(PlaybackClock.format(elapsed))
+                                    let end=min(expiry,clock.duration.map{start.addingTimeInterval($0)} ?? expiry)
+                                    if end>start {
+                                        Text(timerInterval:start...end,countsDown:false)
+                                            .frame(width:elapsed>=3600 ? 62:42,alignment:.leading)
                                     }
-                                }.font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).privacySensitive()
-                            }
-                        } else {
+                                    if let duration=clock.duration {Text("/ "+PlaybackClock.format(duration))}
+                                } else {
+                                    Text(clock.label(at:date))
+                                }
+                            }.font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                        } else if s.projectorHost==nil {
                             Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    } else {Text(Snapshot.shared==nil ? "Нет общей группы с Beam":"Откройте Beam и выберите пульт").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+                    } else {Text(Snapshot.shared==nil ? "Для названия пульта нужна общая группа Beam":"Откройте Beam и выберите пульт").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
                     if s.target != nil || s.projectorHost != nil || (s.updated==nil && Snapshot.rooms.isEmpty) {
                         HStack(spacing:4){
                             Link(destination:s.url()){
@@ -166,7 +181,7 @@ struct Dashboard:View {
                                 }
                             }
                         }
-                    } else {Text("Выберите комнату").font(.caption).foregroundStyle(.secondary)}
+                    } else {Text("Откройте Beam").font(.caption).foregroundStyle(.secondary)}
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
         }.widgetURL(family == .accessoryCircular || family == .accessoryRectangular ? s.url():nil).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
@@ -182,7 +197,7 @@ struct Dashboard:View {
 }
 struct RemoteWidget:Widget {
     var body:some WidgetConfiguration {
-        AppIntentConfiguration(kind:"BeamRoom",intent:SelectRoom.self,provider:Provider()){entry in Dashboard(s:entry.data)}
+        StaticConfiguration(kind:"BeamRoom",provider:Provider()){entry in Dashboard(s:entry.data)}
             .configurationDisplayName("Пульт комнаты").description("Выбранный пульт, воспроизведение и громкость")
             .supportedFamilies([.systemSmall,.systemMedium,.systemLarge,.accessoryCircular,.accessoryRectangular])
     }

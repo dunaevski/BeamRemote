@@ -101,6 +101,10 @@ struct Room:Identifiable,Codable,Hashable {
         let target=device.kind == .projector ? device.id:device.receiver
         return devices.first{$0.kind == .projector && $0.id==target}
     }
+    func remote(for projector:Device,input:Int)->Device {
+        guard input>0 else{return projector}
+        return devices.first{$0.receiver==projector.id && $0.input==input} ?? projector
+    }
     var active:Device? { devices.first { $0.id == last && $0.kind != .console } ?? devices.first { $0.kind != .console } }
 }
 struct House:Codable {
@@ -165,7 +169,7 @@ struct Snapshot:Codable {
         return row
     }
     var playing:Bool?
-    static let empty=Snapshot(id:UUID(),name:"Beam",device:"Последний пульт",status:"",shortcuts:[],sources:[],canPlay:false)
+    static let empty=Snapshot(id:UUID(),name:"Beam",device:"Пульт Beam",status:"",shortcuts:[],sources:[],canPlay:false)
     static func localHost(_ value:String?)->String? {
         guard let host=value?.trimmingCharacters(in:.whitespacesAndNewlines) else{return nil}
         let parts=host.split(separator:".",omittingEmptySubsequences:false)

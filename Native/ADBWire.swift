@@ -90,6 +90,32 @@ final class ADBSlot:@unchecked Sendable {
     }
 }
 
+// A connected CEC device is not necessarily the input currently on screen.
+enum ProjectorSource {
+    static let query="""
+    dumpsys window | grep mCurrentFocus=
+    dumpsys hdmi_control | grep -E 'mActivePortId|mActiveRoutingPath|mActiveSource:|mActiveSource='
+    """
+    // Zero denotes the projector UI. Unknown focus must not change the remote.
+    static func input(_ reply:String)->Int? {
+        let lines=reply.components(separatedBy:.newlines).map{$0.trimmingCharacters(in:.whitespaces)}
+        guard let focus=lines.first(where:{$0.hasPrefix("mCurrentFocus=")}),focus.contains("/") else{return nil}
+        guard focus.contains("ExternalSourceActivity") || focus.contains("com.xiaomi.mitv.tvplayer/") else{
+            if focus.contains("com.android.systemui/") || focus.contains("com.android.permissioncontroller/") {return nil}
+            return 0
+        }
+        for key in ["mActivePortId","mActiveRoutingPath","mActiveSource"] {
+            guard let line=lines.first(where:{$0.hasPrefix(key+":") || $0.hasPrefix(key+"=")}) else{continue}
+            let value=line.dropFirst(key.count+1).trimmingCharacters(in:.whitespaces)
+            if key=="mActivePortId",let port=Int(value),(1...3).contains(port) {return port}
+            if let marker=value.range(of:"0x",options:[.backwards,.caseInsensitive]),
+               let path=Int(value[marker.upperBound...].prefix(while:{$0.isHexDigit}),radix:16),
+               (1...3).contains(path >> 12) {return path >> 12}
+        }
+        return nil
+    }
+}
+
 // A null global setting means the default, so ask the HDMI service itself.
 enum ProjectorProbe {
     static let script="""
@@ -475,6 +501,25 @@ struct AndroidPlayback:Equatable {
     let title:String
     let playing:Bool
     var clock:PlaybackClock?
+    var smartTube=false
+    static let panelQuery="""
+    if dumpsys window | grep mCurrentFocus= | grep -q 'org[.]smarttube[.]stable/'; then
+      uiautomator dump /proc/self/fd/1 2>/dev/null | grep -oE 'text="[0-9:]+" resource-id="org[.]smarttube[.]stable:id/(current_time|total_time)"'
+    fi
+    """
+    private static func panelSeconds(_ line:String)->Double? {
+        guard line.hasPrefix("text=\""),let end=line.dropFirst(6).firstIndex(of:"\"") else{return nil}
+        let parts=line[line.index(line.startIndex,offsetBy:6)..<end].split(separator:":",omittingEmptySubsequences:false)
+        guard (2...3).contains(parts.count),parts.allSatisfy({!$0.isEmpty && $0.count<=3 && $0.allSatisfy(\.isNumber)}),
+              parts.dropFirst().allSatisfy({(Int($0) ?? 60)<60}) else{return nil}
+        return parts.reduce(0){$0*60+(Double($1) ?? 0)}
+    }
+    mutating func reuseDuration(title previous:String?,clock old:PlaybackClock?) {
+        guard smartTube,title==previous,title != "Плеер не передал название",
+              let clock,clock.duration==nil,let duration=old?.duration,
+              let elapsed=clock.elapsed,elapsed<=duration else{return}
+        self.clock=PlaybackClock(elapsed:elapsed,duration:duration,rate:clock.rate,stamp:clock.stamp)
+    }
     static func parse(_ reply:String)->AndroidPlayback? {
         var rich:AndroidPlayback?
         for line in reply.split(whereSeparator:{$0.isNewline}) where line.hasPrefix("BEAM_MEDIA ") {
@@ -524,6 +569,7 @@ struct AndroidPlayback:Equatable {
 
     // Xiaomi Android 6 repeats the same sessions in a different order below Sessions Stack.
     static func parseProjector(_ reply:String)->AndroidPlayback? {
+        var panelPosition:Double?,panelDuration:Double?
         var uptime:Double?,focus:String?,package:String?
         var background:AndroidPlayback?
         var pending:(playing:Bool,clock:PlaybackClock?)?
@@ -531,16 +577,27 @@ struct AndroidPlayback:Equatable {
         func finish(_ title:String="") {
             guard let state=pending else{return}
             pending=nil
-            let item=AndroidPlayback(title:title.isEmpty ? "Плеер не передал название":String(title.prefix(160)),
+            // SmartTube appends volatile view counts and relative dates after the author.
+            let name=package=="org.smarttube.stable" ? title.components(separatedBy:" • ")[0]:title
+            var item=AndroidPlayback(title:name.isEmpty ? "Плеер не передал название":String(name.prefix(160)),
                                      playing:state.playing,clock:state.clock)
             if focus != nil && package==focus {
+                item.smartTube=package=="org.smarttube.stable"
+                if item.smartTube,let current=panelPosition,let total=panelDuration,total>0,current<=total,
+                   let elapsed=state.clock?.elapsed,abs(current-elapsed)<=8 {
+                    item.clock=PlaybackClock(elapsed:min(total,elapsed),duration:total,rate:state.clock?.rate ?? 0)
+                }
                 if focused==nil {focused=item}
             } else if state.playing && background==nil {background=item}
         }
         for line in reply.components(separatedBy:.newlines) {
             let field=line.trimmingCharacters(in:.whitespaces)
             if field.hasPrefix("Sessions Stack") {break}
-            if field.hasPrefix("BEAM_UP ") {
+            if field.hasSuffix("resource-id=\"org.smarttube.stable:id/current_time\"") {
+                panelPosition=panelSeconds(field)
+            } else if field.hasSuffix("resource-id=\"org.smarttube.stable:id/total_time\"") {
+                panelDuration=panelSeconds(field)
+            } else if field.hasPrefix("BEAM_UP ") {
                 uptime=field.split(separator:" ").dropFirst().first.flatMap{Double($0)}
             } else if field.hasPrefix("mCurrentFocus="),let slash=field.firstIndex(of:"/") {
                 focus=field[..<slash].split(separator:" ").last.map(String.init)

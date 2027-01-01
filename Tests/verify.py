@@ -37,6 +37,10 @@ workflow=Path('.github/workflows/beam.yml').read_text()
 assert 'path: Beam.ipa' in workflow and '*.ipa' not in workflow
 assert 'verify_ipa.py' in Path('build.sh').read_text()
 assert app['NSSupportsLiveActivities'] is True
+widget_source=Path('Widgets/BeamWidget.swift').read_text()
+assert 'StaticConfiguration(kind:"BeamRoom"' in widget_source
+assert 'Укажите IP Xiaomi' not in widget_source
+assert 'projectorIP' not in Path('Shared/Actions.swift').read_text()
 assert widget['NSExtension']['NSExtensionPointIdentifier']=='com.apple.widgetkit-extension'
 copies=[objects[i] for i in targets[0]['buildPhases'] if objects[i]['isa']=='PBXCopyFilesBuildPhase']
 assert any(phase['dstSubfolderSpec']==13 and any(objects[item]['fileRef']==targets[1]['productReference'] for item in phase['files']) for phase in copies)

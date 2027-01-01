@@ -122,6 +122,36 @@ private struct AppStripSkeleton:View {
     }
 }
 
+private struct RemoteSkeleton:View {
+    let sections:[String]
+    let padHeight:CGFloat
+    private func keys(_ count:Int)->some View {
+        HStack(spacing:10) {
+            ForEach(0..<count,id:\.self) { _ in
+                BeamSkeleton(radius:24).frame(height:46)
+            }
+        }
+    }
+    var body:some View {
+        VStack(spacing:14) {
+            keys(3)
+            BeamSkeleton(radius:32).frame(height:padHeight)
+            ForEach(sections,id:\.self) { section in
+                switch section {
+                case "Громкость": BeamSkeleton(radius:28).frame(height:56)
+                case "Кнопки": keys(3)
+                case "Приложения":
+                    VStack(alignment:.leading,spacing:4) {
+                        BeamSkeleton().frame(width:124,height:16).frame(height:44)
+                        ScrollView(.horizontal,showsIndicators:false){AppStripSkeleton()}
+                    }
+                default: EmptyView()
+                }
+            }
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
 struct Console:View {
     @StateObject private var home=Home.shared
     @Environment(\.scenePhase) private var phase
@@ -148,8 +178,19 @@ struct Console:View {
                         if !home.showWakeButton && !home.sourceNotice.isEmpty {sourceMessage}
                         if let console=home.console {
                             gameSession(console)
+                        } else if home.projectorWaiting {
+                            RemoteSkeleton(sections:home.d.sections.filter{!home.d.disabled.contains($0)},
+                                           padHeight:min(320,max(178,geo.size.height-380)))
                         } else if home.showWakeButton {
                             wakeButton.frame(maxWidth:.infinity,minHeight:max(240,geo.size.height-30))
+                        } else if home.projectorOffline && home.d.kind == .projector {
+                            ContentUnavailableView {
+                                Label("Проектор недоступен",systemImage:"wifi.slash")
+                            } description:{
+                                Text("Проверьте питание проектора и подключение к Wi-Fi.")
+                            } actions:{
+                                Button("Повторить подключение"){home.connect()}
+                            }.frame(minHeight:max(240,geo.size.height-30))
                         } else {
                             if !home.ready && !(home.d.kind == .projector && validIP(home.d.host)) {
                                 Button { settings=true } label:{
@@ -178,6 +219,9 @@ struct Console:View {
         .safeAreaInset(edge:.bottom){dock}
         .sensoryFeedback(.selection,trigger:feedback)
         .onAppear{UIApplication.shared.isIdleTimerDisabled = phase == .active;if !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}}
+        .task(id:phase == .active && !settings && !general && !home.showLibrary) {
+            if phase == .active && !settings && !general && !home.showLibrary {await home.followProjector()}
+        }
         .onDisappear{UIApplication.shared.isIdleTimerDisabled=false}
         .onChange(of:phase){_,value in
             UIApplication.shared.isIdleTimerDisabled = value == .active
@@ -229,20 +273,18 @@ struct Console:View {
         } message:{Text(home.warning)}
     }
     private var wakeButton:some View {
-        let waiting = !home.wakeStatus.isEmpty
-        return Button {
+        Button {
             feedback += 1
             home.wakeProjector()
         } label:{
             VStack(spacing:20){
                 ZStack {
                     Circle().fill(Color.accentColor.opacity(0.12))
-                    if waiting {ProgressView().controlSize(.large)}
-                    else {Image(systemName:"power").font(.system(size:52,weight:.medium))}
+                    Image(systemName:"power").font(.system(size:52,weight:.medium))
                 }.frame(width:128,height:128).background(.regularMaterial,in:Circle())
-                Text(waiting ? "Включаю…":"Включить проектор").font(.title3.weight(.semibold))
+                Text("Включить проектор").font(.title3.weight(.semibold))
             }
-        }.disabled(waiting).accessibilityHint("Через Apple TV")
+        }.accessibilityHint("Через Apple TV")
     }
     private var inputTools:some View {
         HStack(spacing:10){
@@ -319,7 +361,10 @@ struct Console:View {
                         Text(home.console?.name ?? home.d.name).font(.headline).lineLimit(1)
                         Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                     }
-                    if home.console==nil && !home.ready && home.loading {
+                    if home.projectorWaiting {
+                        Text(home.wakeStatus.isEmpty ? "Подключаюсь к проектору…":home.wakeStatus)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    } else if home.console==nil && !home.ready && home.loading {
                         BeamSkeleton().frame(width:104,height:10).padding(.vertical,2)
                     } else if home.console==nil && home.ready {
                         Text(home.media ?? home.projectorMediaStatus ?? (home.current.isEmpty ? "Подключено":home.current))
@@ -336,9 +381,18 @@ struct Console:View {
             if home.console != nil {
                 Button{home.openPanel(.voice)}label:{Image(systemName:"mic.fill").frame(width:44,height:44)}
                     .accessibilityLabel("Голосовая команда")
+            } else if home.projectorWaiting {
+                BeamSkeleton(radius:18).frame(width:36,height:36).padding(4)
             } else if home.showWakeButton {
                 Color.clear.frame(width:44,height:44)
             } else if home.d.kind != .ya {
+                if home.canReadDuration {
+                    Button {Task {await home.readDuration()}} label:{
+                        if home.readingDuration {BeamSkeleton(radius:14).frame(width:28,height:28)}
+                        else {Image(systemName:"clock.arrow.circlepath")}
+                    }.frame(width:38,height:44).disabled(home.readingDuration)
+                        .accessibilityLabel("Обновить длительность").accessibilityHint("Откройте панель воспроизведения SmartTube")
+                }
                 Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
                     .accessibilityLabel("Питание")
             } else {
@@ -534,12 +588,12 @@ struct Console:View {
         #endif
     }
     private var strip:some View {
-        let waiting=home.loading && home.tiles.isEmpty
+        let waiting=home.loading && home.visibleTiles.isEmpty
         return VStack(alignment:.leading,spacing:4){
             HStack(spacing:16){
                 Text("Приложения").font(.headline)
                 Spacer()
-                if home.loading && !waiting {ProgressView().accessibilityLabel("Обновление приложений")}
+                if home.loading && !waiting {BeamSkeleton().frame(width:40,height:10)}
                 if home.d.kind == .stick || home.d.kind == .projector {APKButton(home:home,compact:true)}
                 Button{home.showLibrary=true}label:{
                     HStack(spacing:4){
@@ -554,12 +608,12 @@ struct Console:View {
             } else if home.tiles.isEmpty && !waiting {
                 Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
             }
-            if !home.tiles.isEmpty && home.visibleTiles.isEmpty {
+            if !waiting && !home.tiles.isEmpty && home.visibleTiles.isEmpty {
                 Button("Все приложения скрыты · показать список"){home.showLibrary=true}.font(.footnote)
             }
             ScrollView(.horizontal,showsIndicators:false){
                 LazyHStack(spacing:12){
-                    if waiting {AppStripSkeleton()}
+                    if waiting {AppStripSkeleton()} else if home.loading {BeamSkeleton(radius:15).frame(width:69,height:69)}
                     ForEach(home.visibleTiles){tile in
                         Button {home.launch(tile)} label:{
                             AppArt(device:home.d,tile:tile,width:69)
@@ -637,7 +691,7 @@ struct AppArt:View {
                     Image(uiImage:image).resizable().scaledToFit()
                 }.frame(width:width,height:width)
                     .clipShape(RoundedRectangle(cornerRadius:width*0.22,style:.continuous))
-            } else if fetchingID==imageID {
+            } else if fetchingID==imageID || (device.kind == .projector && imageSource.loadingCovers && tile.icon?.isEmpty != false) {
                 BeamSkeleton(radius:width*0.22).frame(width:width,height:width)
             } else {
                 Image(systemName:AppIconFetcher.builtInSymbols[tile.id] ?? Shortcut.observed(tile.id).symbol)
@@ -753,9 +807,9 @@ struct Library:View {
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
                     }
                 }
-                if home.loading && home.tiles.isEmpty {
+                if home.loading {
                     Section("Загрузка приложений") {
-                        ForEach(0..<5,id:\.self) { index in
+                        ForEach(0..<(home.tiles.isEmpty ? 5:1),id:\.self) { index in
                             HStack(spacing:10) {
                                 BeamSkeleton(radius:12).frame(width:54,height:54)
                                 BeamSkeleton().frame(maxWidth:index.isMultiple(of:2) ? 148:104).frame(height:14)

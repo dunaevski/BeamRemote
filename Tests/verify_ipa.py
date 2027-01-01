@@ -2,6 +2,7 @@
 import plistlib
 import sys
 import zipfile
+from pathlib import Path
 
 
 def require(condition, reason):
@@ -21,6 +22,11 @@ def verify(path):
 
         app = bundle(base, "Beam")
         widget = bundle(extension, "BeamWidgets")
+        expected = plistlib.loads((Path(__file__).resolve().parents[1] / "Info.plist").read_bytes())
+        require(app["CFBundleShortVersionString"] == expected["CFBundleShortVersionString"], "Outdated IPA version")
+        prompt = "Укажите IP Xiaomi в настройках виджета"
+        binary = archive.read(extension + "BeamWidgets")
+        require(all(prompt.encode(codec) not in binary for codec in ("utf-8", "utf-16le")), "Old widget IP prompt")
         require(archive.read(base + "BeamCatalog.dex").startswith(b"dex\n"), "Missing Android catalog reader")
         require(widget["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension",
                 "Not a WidgetKit extension")

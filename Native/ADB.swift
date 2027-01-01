@@ -374,15 +374,21 @@ final class StickADB {
         if projectorMode {
             // Xiaomi Android 6 grants shell DUMP but not MEDIA_CONTENT_CONTROL.
             // Only request the two time fields when SmartTube is in front.
-            let panel=readPanel ? AndroidPlayback.panelQuery:""
+            var panel="",payload=Data()
+            if readPanel,let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+               let data=try? Data(contentsOf:url),!data.isEmpty,data.count<65536 {
+                payload=data
+                panel=AndroidPlayback.panelQuery(file:"/data/local/tmp/beam-"+UUID().uuidString+".dex",size:data.count)
+            }
             let query="""
             \(panel)
+            dumpsys activity service local.beam.time/.SessionTime 2>/dev/null | grep 'BEAM_TIME '
             echo "BEAM_UP $(cat /proc/uptime)"
             dumpsys window | grep mCurrentFocus=
             dumpsys media_session | grep -E '^[[:space:]]*(Sessions Stack|package=|active=|state=PlaybackState|metadata[:=])'
             echo BEAM_END
             """
-            let reply=try await execute(query,inputTimeout:readPanel ? 8:4)
+            let reply=try await execute(query,input:payload,inputTimeout:readPanel ? 8:4)
             guard reply.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("BEAM_END") else{throw Self.invalid}
             return AndroidPlayback.parseProjector(reply)
         }

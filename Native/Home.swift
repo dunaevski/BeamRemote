@@ -310,6 +310,7 @@ import ItsytvCore
     private var mediaTimer:Task<Void,Never>?
     private var mediaClient:StickADB?
     private var mediaDate:Date?
+    private var lastTube:(device:UUID,host:String,title:String,clock:PlaybackClock)?
     private var needsDuration=false
     private var lastPanelRead=Date.distantPast
     @Published private(set) var projectorMediaStatus:String?
@@ -324,10 +325,10 @@ import ItsytvCore
         let lease=UIApplication.shared.beginBackgroundTask(withName:"Beam media"){ [weak self] in
             Task { @MainActor in self?.widgetMedia?.cancel() }
         }
-        guard lease != .invalid else{return}
+        guard lease != .invalid || UIApplication.shared.applicationState == .active else{return}
         widgetMedia=Task {
-            defer {UIApplication.shared.endBackgroundTask(lease)}
-            do {try await Task.sleep(nanoseconds:600_000_000)} catch {return}
+            defer {if lease != .invalid {UIApplication.shared.endBackgroundTask(lease)}}
+            do {try await Task.sleep(nanoseconds:readPanel ? 150_000_000:600_000_000)} catch {return}
             guard token==epoch,volumeQueue.isEmpty else{return}
             _=await refreshPlayback(device,token,readPanel:readPanel && needsDuration)
         }
@@ -340,7 +341,6 @@ import ItsytvCore
         defer {if mediaClient===client {mediaClient=nil}}
         do {
             var item=try await client.nowPlaying(readPanel:readPanel)
-            item?.reuseDuration(title:media,clock:playbackClock)
             guard token==epoch,consoleID==nil,!Task.isCancelled else{return 15}
             // Keep the last frame during a session handoff. Release ADB before retrying.
             if device.projectorADB && item==nil && retry && projectorMediaStatus != "Ничего не воспроизводится" {
@@ -348,6 +348,15 @@ import ItsytvCore
                 try await Task.sleep(nanoseconds:1_000_000_000)
                 guard token==epoch,!Task.isCancelled else{return 15}
                 return await refreshPlayback(device,token,retry:false)
+            }
+            if device.projectorADB {
+                if let lastTube,lastTube.device==device.id,lastTube.host==device.host {
+                    item?.reuseDuration(title:lastTube.title,clock:lastTube.clock)
+                }
+                lastTube=nil
+                if let item,item.smartTube,let clock=item.clock,clock.duration != nil {
+                    lastTube=(device.id,device.host,item.title,clock)
+                }
             }
             needsDuration=item?.smartTube==true && item?.clock?.duration==nil
             let capture=needsDuration && (item?.title != media || (playing != item?.playing && lastPanelRead.timeIntervalSinceNow < -3))
@@ -657,7 +666,7 @@ import ItsytvCore
             if self.ready {self.projectorOffline=false}
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
-            if self.ready,self.needsDuration,["enter","left","right"].contains(cmd),self.lastPanelRead.timeIntervalSinceNow < -5 {
+            if self.ready,self.needsDuration,["enter","left","right"].contains(cmd),self.lastPanelRead.timeIntervalSinceNow < -1.5 {
                 self.scheduleWidgetMedia(self.d,readPanel:true)
             }
             if cmd=="enter",self.ready,self.lastKeyboardRequest == .distantPast {self.checkRemoteKeyboard()}
@@ -954,7 +963,7 @@ import ItsytvCore
             Task {
                 do {
                     try await projectorPlayback(device)
-                    if epoch==token {scheduleWidgetMedia(device)}
+                    if epoch==token {scheduleWidgetMedia(device,readPanel:needsDuration)}
                 }
                 catch {if token==epoch {sourceNotice=error.localizedDescription}}
             }

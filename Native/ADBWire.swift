@@ -502,14 +502,19 @@ struct AndroidPlayback:Equatable {
     let playing:Bool
     var clock:PlaybackClock?
     var smartTube=false
-    static let panelQuery="""
-    if dumpsys window | grep mCurrentFocus= | grep -q 'org[.]smarttube[.]stable/'; then
-      uiautomator dump /proc/self/fd/1 2>/dev/null | grep -oE 'text="[0-9:]+" resource-id="org[.]smarttube[.]stable:id/(current_time|total_time)"'
-    fi
-    """
-    private static func panelSeconds(_ line:String)->Double? {
-        guard line.hasPrefix("text=\""),let end=line.dropFirst(6).firstIndex(of:"\"") else{return nil}
-        let parts=line[line.index(line.startIndex,offsetBy:6)..<end].split(separator:":",omittingEmptySubsequences:false)
+    static func panelQuery(file:String,size:Int)->String {
+        """
+        umask 077
+        f="\(file)"
+        trap 'rm -f "$f"' EXIT
+        dd bs=1 count=\(size) of="$f" 2>/dev/null && chmod 400 "$f"
+        if [ "$(wc -c < "$f")" -eq \(size) ] && dumpsys window | grep mCurrentFocus= | grep -q 'org[.]smarttube[.]stable/'; then
+          CLASSPATH="$f" app_process /system/bin BeamCatalog panel 2>/dev/null
+        fi
+        """
+    }
+    private static func panelSeconds(_ text:Substring)->Double? {
+        let parts=text.split(separator:":",omittingEmptySubsequences:false)
         guard (2...3).contains(parts.count),parts.allSatisfy({!$0.isEmpty && $0.count<=3 && $0.allSatisfy(\.isNumber)}),
               parts.dropFirst().allSatisfy({(Int($0) ?? 60)<60}) else{return nil}
         return parts.reduce(0){$0*60+(Double($1) ?? 0)}
@@ -570,6 +575,7 @@ struct AndroidPlayback:Equatable {
     // Xiaomi Android 6 repeats the same sessions in a different order below Sessions Stack.
     static func parseProjector(_ reply:String)->AndroidPlayback? {
         var panelPosition:Double?,panelDuration:Double?
+        var timings:[(package:String,state:String,position:Double,updated:Double,duration:Double)]=[]
         var uptime:Double?,focus:String?,package:String?
         var background:AndroidPlayback?
         var pending:(playing:Bool,clock:PlaybackClock?)?
@@ -583,8 +589,9 @@ struct AndroidPlayback:Equatable {
                                      playing:state.playing,clock:state.clock)
             if focus != nil && package==focus {
                 item.smartTube=package=="org.smarttube.stable"
-                if item.smartTube,let current=panelPosition,let total=panelDuration,total>0,current<=total,
-                   let elapsed=state.clock?.elapsed,abs(current-elapsed)<=8 {
+                if item.smartTube,state.clock?.duration==nil,let total=panelDuration,
+                   let elapsed=state.clock?.elapsed,elapsed<=total,
+                   panelPosition.map({$0<=total && abs($0-elapsed)<=8}) ?? true {
                     item.clock=PlaybackClock(elapsed:min(total,elapsed),duration:total,rate:state.clock?.rate ?? 0)
                 }
                 if focused==nil {focused=item}
@@ -593,10 +600,18 @@ struct AndroidPlayback:Equatable {
         for line in reply.components(separatedBy:.newlines) {
             let field=line.trimmingCharacters(in:.whitespaces)
             if field.hasPrefix("Sessions Stack") {break}
-            if field.hasSuffix("resource-id=\"org.smarttube.stable:id/current_time\"") {
-                panelPosition=panelSeconds(field)
-            } else if field.hasSuffix("resource-id=\"org.smarttube.stable:id/total_time\"") {
-                panelDuration=panelSeconds(field)
+            if field.hasPrefix("BEAM_TIME ") {
+                let parts=field.split(separator:" ")
+                guard parts.count==6,let position=Double(parts[3]),position>=0,
+                      let updated=Double(parts[4]),updated>0,
+                      let duration=Double(parts[5]),duration>0,duration<=604800000 else{continue}
+                timings.append((String(parts[1]),String(parts[2]),position,updated,duration/1000))
+            } else if field.hasPrefix("BEAM_PANEL ") {
+                let parts=field.split(separator:" ")
+                guard parts.count==3,let total=panelSeconds(parts[2]),total>0,
+                      parts[1]=="-" || panelSeconds(parts[1]) != nil else{continue}
+                panelPosition=panelSeconds(parts[1])
+                panelDuration=total
             } else if field.hasPrefix("BEAM_UP ") {
                 uptime=field.split(separator:" ").dropFirst().first.flatMap{Double($0)}
             } else if field.hasPrefix("mCurrentFocus="),let slash=field.firstIndex(of:"/") {
@@ -619,11 +634,21 @@ struct AndroidPlayback:Equatable {
                     return Double(field[pos.upperBound...].prefix(while:{"0123456789.-".contains($0)}))
                 }
                 let rate=running ? number("speed=") ?? 1:0
-                var elapsed=number(", position=").map{$0/1000}
-                if let position=elapsed,position>=0,let uptime,let updated=number("updated="),updated>0 {
+                let raw=number(", position="),updated=number("updated=")
+                var elapsed=raw.map{$0/1000}
+                if let position=elapsed,position>=0,let uptime,let updated,updated>0 {
                     elapsed=position+max(0,uptime-updated/1000)*rate
                 }
-                let clock=PlaybackClock(elapsed:elapsed,duration:nil,rate:rate)
+                // Android may advance the controller snapshot to the instant of the binder call.
+                // Compare positions at the same timestamp, allowing millisecond rounding.
+                let match=timings.first { sample in
+                    guard sample.package==package,sample.state==state,let raw,raw>=0,let updated,updated>0 else{return false}
+                    if sample.updated==updated {return sample.position==raw}
+                    guard running,let uptime,sample.updated>updated,abs(uptime*1000-sample.updated)<4000 else{return false}
+                    return abs(raw+(sample.updated-updated)*rate-sample.position)<=2
+                }
+                let duration=match.flatMap { ($0.duration >= (elapsed ?? 0)) ? $0.duration:nil }
+                let clock=PlaybackClock(elapsed:elapsed,duration:duration,rate:rate)
                 pending=(running,clock)
             } else if field.hasPrefix("metadata"),let start=field.range(of:"description=") {
                 let parts=field[start.upperBound...].components(separatedBy:", ")

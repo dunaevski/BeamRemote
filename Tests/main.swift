@@ -509,11 +509,28 @@ precondition(PlaybackClock(elapsed:nil,duration:20,rate:0)?.seekTarget(forward:t
 print("Mini-player seek targets, pause and media boundaries OK")
 let panelMock="""
 dumpsys(){ echo 'mCurrentFocus=Window{123 u0 org.smarttube.stable/.Main}'; }
-uiautomator(){ echo '<node text="ignored" resource-id="other"/><node text="2:39" resource-id="org.smarttube.stable:id/current_time"/><node text="6:38" resource-id="org.smarttube.stable:id/total_time"/>'; }
+app_process(){ echo 'BEAM_PANEL 2:39 6:38'; }
 
 """
-let panelTimes=shellReply(panelMock+AndroidPlayback.panelQuery,Data())
-precondition(!panelTimes.contains("ignored"))
+let panelFile=NSTemporaryDirectory()+UUID().uuidString
+let panelTimes=shellReply(panelMock+AndroidPlayback.panelQuery(file:panelFile,size:3),Data([1,2,3]))
+precondition(panelTimes.contains("BEAM_PANEL") && !FileManager.default.fileExists(atPath:panelFile))
+func helperTime(_ info:String)->Double? {
+    projectorPlayback("org.videolan.vlc","    BEAM_TIME "+info+"\n"+vlcPlaying)?.clock?.duration
+}
+precondition(helperTime("org.videolan.vlc 3 1401 1963956 5400000")==5400)
+for stale in ["org.smarttube.stable 3 1401 1963956 5400000","org.videolan.vlc 2 1401 1963956 5400000",
+              "org.videolan.vlc 3 1402 1963956 5400000","org.videolan.vlc 3 1401 1963955 5400000",
+              "org.videolan.vlc 3 1401 1963956 100","org.videolan.vlc 3 1401 1963956 nan","bad"] {
+    precondition(helperTime(stale)==nil)
+}
+let activeTube=tubeSession.replacingOccurrences(of:"active=false",with:"active=true")
+let controller="BEAM_TIME org.smarttube.stable 3 159559 1692800 398000\n"
+precondition(projectorPlayback("org.smarttube.stable",controller+activeTube)?.clock?.duration==398)
+precondition(projectorPlayback("org.smarttube.stable",controller+jumped)?.clock?.duration==nil)
+for time in ["BEAM_PANEL - 6:38","BEAM_TIME org.smarttube.stable 2 159578 1692819 398000"] {
+    precondition(projectorPlayback("org.smarttube.stable",time+"\n"+tubePaused)?.clock?.duration==398)
+}
 let timedTube=projectorPlayback("org.smarttube.stable",panelTimes+"\n"+tubePaused)!
 precondition(timedTube.clock?.label(at:Date())=="2:39 / 6:38")
 var resumedTube=tube

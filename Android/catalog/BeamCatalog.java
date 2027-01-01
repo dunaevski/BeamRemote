@@ -86,6 +86,48 @@ public final class BeamCatalog {
             worker.quitSafely();
         }
     }
+    // One foreground read of the two SmartTube time labels. No window dump.
+    private static String timeLabel(AccessibilityNodeInfo root,String pkg,String name) {
+        for(AccessibilityNodeInfo node:root.findAccessibilityNodeInfosByViewId(pkg+":id/"+name)){
+            if(!node.isVisibleToUser() || node.isPassword() || node.getText()==null)continue;
+            String value=node.getText().toString().trim();
+            if(value.matches("[0-9]{1,3}:[0-5][0-9](:[0-5][0-9])?"))return value;
+        }
+        return null;
+    }
+    private static void panelTime() {
+        HandlerThread worker=new HandlerThread("BeamTime");
+        worker.start();
+        UiAutomation ui=null;
+        try {
+            Class<?> binder=Class.forName("android.app.IUiAutomationConnection");
+            Object connection=Class.forName("android.app.UiAutomationConnection").getConstructor().newInstance();
+            ui=UiAutomation.class.getConstructor(Looper.class,binder).newInstance(worker.getLooper(),connection);
+            if(android.os.Build.VERSION.SDK_INT>=24)
+                UiAutomation.class.getMethod("connect",int.class).invoke(ui,1);
+            else UiAutomation.class.getMethod("connect").invoke(ui);
+            android.accessibilityservice.AccessibilityServiceInfo info=ui.getServiceInfo();
+            info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            ui.setServiceInfo(info);
+            for(int i=0;i<3;i++){
+                if(i>0)android.os.SystemClock.sleep(120);
+                AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+                if(root==null)continue;
+                String pkg="org.smarttube.stable";
+                if(!pkg.equals(String.valueOf(root.getPackageName())))return;
+                String total=timeLabel(root,pkg,"total_time");
+                if(total==null)continue;
+                String current=timeLabel(root,pkg,"current_time");
+                System.out.println("BEAM_PANEL "+(current==null ? "-":current)+" "+total);
+                return;
+            }
+        } catch(Exception unsupported) {
+            System.out.println("BEAM_PANEL_UNAVAILABLE");
+        } finally {
+            if(ui!=null)try {UiAutomation.class.getMethod("disconnect").invoke(ui);} catch(Exception ignored) {}
+            worker.quitSafely();
+        }
+    }
     private static Context system;
     private static void setClipboard(String text)throws Exception {
         Context shell=system.createPackageContext("com.android.shell",0);
@@ -120,6 +162,11 @@ public final class BeamCatalog {
         Object runtime=thread.getMethod("systemMain").invoke(null);
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
         system=context;
+        if(args.length==1 && args[0].equals("panel")){
+            panelTime();
+            System.out.flush();
+            return;
+        }
         if(args.length==1 && args[0].equals("media")){
             try {playback(context);} catch(Exception unavailable) { /* dumpsys fallback */ }
             System.out.flush();

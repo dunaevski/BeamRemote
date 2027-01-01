@@ -26,7 +26,8 @@ for target in targets:
         assert target['dependencies'] and target['packageProductDependencies']
         assert 'Assets.xcassets' in files
         assert 'Android/catalog/BeamCatalog.dex' in files
-        assert Path('Android/catalog/BeamCatalog.dex').read_bytes().startswith(b'dex\n')
+        dex=Path('Android/catalog/BeamCatalog.dex').read_bytes()
+        assert dex.startswith(b'dex\n') and len(dex)<65536 and b'BEAM_PANEL ' in dex
 app,widget=[plistlib.loads(Path(p).read_bytes()) for p in ['Info.plist','Widgets/Info.plist']]
 for key in ['CFBundleVersion','CFBundleShortVersionString','BeamGroup']:assert app[key]==widget[key]
 folder=Path('Assets.xcassets/AppIcon.appiconset')

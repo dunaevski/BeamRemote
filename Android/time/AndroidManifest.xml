@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.beam.time" android:versionCode="1" android:versionName="1.0">
+ <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35"/>
+ <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+ <uses-feature android:name="android.software.leanback" android:required="false"/>
+ <application android:allowBackup="false" android:label="Beam Time" android:icon="@drawable/beam" android:banner="@drawable/banner" android:theme="@android:style/Theme.Material.NoActionBar">
+  <activity android:name=".Setup" android:exported="true">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <service android:name=".SessionTime" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+   <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+  </service>
+ </application>
+</manifest>

@@ -13,16 +13,9 @@
 		<key>000000000000000000000001</key>
 		<dict>
 			<key>isa</key>
-			<string>XCRemoteSwiftPackageReference</string>
-			<key>repositoryURL</key>
-			<string>https://github.com/nickustinov/itsytv-core.git</string>
-			<key>requirement</key>
-			<dict>
-				<key>kind</key>
-				<string>revision</string>
-				<key>revision</key>
-				<string>0d6227cbb2a0f166c0948e8ef00bff48391917cb</string>
-			</dict>
+			<string>XCLocalSwiftPackageReference</string>
+			<key>relativePath</key>
+			<string>Packages/itsytv-core</string>
 		</dict>
 		<key>000000000000000000000002</key>
 		<dict>
@@ -1013,7 +1006,9 @@
 			<key>buildActionMask</key>
 			<integer>2147483647</integer>
 			<key>files</key>
-			<array/>
+			<array>
+				<string>000000000000000000000B15</string>
+			</array>
 			<key>isa</key>
 			<string>PBXResourcesBuildPhase</string>
 			<key>runOnlyForDeploymentPostprocessing</key>
@@ -1495,6 +1490,13 @@
 			<string>PBXBuildFile</string>
 			<key>productRef</key>
 			<string>000000000000000000000B13</string>
+		</dict>
+		<key>000000000000000000000B15</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>0000000000000000000003F4</string>
 		</dict>
 	</dict>
 	<key>rootObject</key>

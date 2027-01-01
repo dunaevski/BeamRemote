@@ -29,6 +29,7 @@ import ItsytvCore
     @Published var volume=""
     @Published var apps=[Tile]()
     @Published var media:String?
+    @Published private(set) var playbackClock:PlaybackClock?
     private var playing:Bool?
     private var activePackage:String?
     @Published var current=""
@@ -54,6 +55,26 @@ import ItsytvCore
         if inputPanel != nil {lastKeyboardRequest=Date();inputPanel=nil}
         textClient?.cancel();textClient=nil
         keyboardProbe?.cancel();keyboardProbe=nil
+    }
+    private func checkRemoteKeyboard(){
+        let token=epoch,device=d
+        guard consoleID==nil,inputPanel==nil,device.projectorADB || device.kind == .apple else{return}
+        keyboardProbe?.cancel()
+        keyboardProbe=Task {
+            for delay in [400,850] {
+                do {try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)} catch {return}
+                guard token==epoch,inputPanel==nil,consoleID==nil else{return}
+                if device.kind == .apple {
+                    if !tv.keyboardFocused {tv.refreshKeyboardFocus()}
+                    return
+                }
+                do {
+                    let visible=try await StickADB(device,background:true).keyboardVisible()
+                    guard !Task.isCancelled,token==epoch,consoleID==nil,inputPanel==nil else{return}
+                    if visible {requestKeyboard();return}
+                } catch {if Task.isCancelled {return}}
+            }
+        }
     }
     private func checkYandexKeyboard(){
         let token=epoch,device=d
@@ -299,17 +320,17 @@ import ItsytvCore
         do {
             let item=try await client.nowPlaying()
             guard token==epoch,consoleID==nil,!Task.isCancelled else{return 15}
-            let changed=media != item?.title || playing != item?.playing || widgetData[room.id]?.media != item?.title
-            media=item?.title;playing=item?.playing
+            let changed=media != item?.title || playing != item?.playing || (Snapshot.shared != nil && widgetData[room.id]?.media != item?.title)
+            media=item?.title;playing=item?.playing;playbackClock=item?.clock
             if changed || (item != nil && (mediaDate?.timeIntervalSinceNow ?? -90) < -60) {
                 mediaDate=Date()
                 snapshot(true)
             }
-            return 15
-        } catch {return client.wasPreempted ? 5:60}
+            return 10
+        } catch {return client.wasPreempted ? 3:30}
     }
     private func monitorPlayback(_ device:Device,_ token:Int){
-        guard Snapshot.shared != nil,device.projectorADB || device.usesADB else{return}
+        guard device.projectorADB || device.usesADB else{return}
         mediaTimer=Task { [weak self] in
             var delay:UInt64=2
             while !Task.isCancelled {
@@ -379,7 +400,7 @@ import ItsytvCore
     func connect(pair:Bool=false){
         disconnect()
         let token=epoch, device=d
-        media=nil;playing=nil;activePackage=nil;apps=[];volume="";current="";appleDevices=[];nearby=[:]
+        media=nil;playbackClock=nil;playing=nil;activePackage=nil;apps=[];volume="";current="";appleDevices=[];nearby=[:]
         status="Подключение…"
         finder.start()
         snapshot()
@@ -480,6 +501,7 @@ import ItsytvCore
                         let now=self.tv.mrpManager.nowPlaying
                         self.media=now?.title.flatMap{$0.isEmpty ? nil:$0}
                         self.playing=now.map{$0.playbackRate > 0}
+                        self.playbackClock=now.flatMap{PlaybackClock(elapsed:$0.elapsedTime,duration:$0.duration,rate:Double($0.playbackRate),stamp:$0.timestamp)}
                         let active=self.tv.mrpManager.activeAppBundleID
                         self.current=list.first{$0.id==active}?.name ?? active ?? ""
                     }
@@ -525,6 +547,7 @@ import ItsytvCore
             if self.ready {self.projectorOffline=false}
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
+            if cmd=="enter",self.ready,self.lastKeyboardRequest == .distantPast {self.checkRemoteKeyboard()}
             self.snapshot(self.ready)
         }
     }
@@ -823,7 +846,10 @@ import ItsytvCore
             if !Stick.shared.send(cmd,d.host){status="Подключите стик";ready=false}
         case .apple:
 
-            if ready,let button=buttons[cmd]{tv.pressButton(button)}else{status="Подключите Apple TV"}
+            if ready,let button=buttons[cmd]{
+                tv.pressButton(button)
+                if cmd=="enter" {checkRemoteKeyboard()}
+            }else{status="Подключите Apple TV"}
         case .console:break
         }
     }

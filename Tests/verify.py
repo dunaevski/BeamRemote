@@ -19,7 +19,7 @@ for target in targets:
     assert not any(n.endswith(('.p12','.der','.key','.jks')) for n in files)
     assert 'Shared/House.swift' in files and 'Shared/Actions.swift' in files
     if target['name']=='BeamWidgets':
-        assert files=={'Shared/House.swift','Shared/Actions.swift','Widgets/BeamWidget.swift','Native/ADB.swift','Native/ADBWire.swift','Native/Secure.swift'}
+        assert files=={'Shared/House.swift','Shared/Actions.swift','Widgets/BeamWidget.swift','Native/ADB.swift','Native/ADBWire.swift','Native/Secure.swift','Android/catalog/BeamCatalog.dex'}
     else:
         for directory in ['App','Native','Vendor','Shared']:
             for file in Path(directory).rglob('*.swift'):assert str(file) in files,file

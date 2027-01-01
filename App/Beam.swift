@@ -278,6 +278,12 @@ struct Console:View {
                     if home.console==nil && home.ready {
                         Text(home.media ?? (home.current.isEmpty ? "Подключено":home.current))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let clock=home.playbackClock {
+                            TimelineView(.periodic(from:.now,by:1)){tick in
+                                Text(clock.label(at:tick.date)).monospacedDigit()
+                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
                     }
                 }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Настройки устройства")

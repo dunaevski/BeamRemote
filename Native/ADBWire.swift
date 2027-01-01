@@ -417,10 +417,51 @@ final class APKFile:Identifiable {
     }
 }
 
+struct PlaybackClock:Equatable {
+    let elapsed:Double?
+    let duration:Double?
+    let rate:Double
+    let stamp:Date
+    init?(elapsed:Double?,duration:Double?,rate:Double,stamp:Date=Date()){
+        self.elapsed=elapsed.flatMap{$0.isFinite && $0>=0 ? $0:nil}
+        self.duration=duration.flatMap{$0.isFinite && $0>0 ? $0:nil}
+        guard self.elapsed != nil || self.duration != nil else{return nil}
+        self.rate=rate.isFinite ? rate:0
+        self.stamp=stamp
+    }
+    static func format(_ n:Double)->String {
+        guard n.isFinite,n>=0,n<1e9 else{return "—"}
+        let t=Int(n)
+        return t>=3600 ? String(format:"%d:%02d:%02d",t/3600,t/60%60,t%60):String(format:"%d:%02d",t/60,t%60)
+    }
+    func label(at date:Date)->String {
+        var parts=[String]()
+        if let elapsed {
+            let time=elapsed+max(0,date.timeIntervalSince(stamp))*rate
+            parts.append(Self.format(max(0,min(time,duration ?? time))))
+        }
+        if let duration {parts.append((elapsed==nil ? "Длительность ":"")+Self.format(duration))}
+        return parts.joined(separator:" / ")
+    }
+}
 struct AndroidPlayback:Equatable {
     let title:String
     let playing:Bool
+    var clock:PlaybackClock?
     static func parse(_ reply:String)->AndroidPlayback? {
+        var rich:AndroidPlayback?
+        for line in reply.split(whereSeparator:{$0.isNewline}) where line.hasPrefix("BEAM_MEDIA ") {
+            let fields=line.split(separator:" ")
+            guard fields.count==6,fields[1]=="2" || fields[1]=="3",
+                  let data=Data(base64Encoded:String(fields[5])),let title=String(data:data,encoding:.utf8),!title.isEmpty else{continue}
+            let running=fields[1]=="3"
+            let clock=PlaybackClock(elapsed:Double(fields[2]).map{$0/1000},duration:Double(fields[3]).map{$0/1000},
+                                    rate:running ? Double(fields[4]) ?? 1:0)
+            let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock)
+            if running {return item}
+            if rich==nil {rich=item}
+        }
+        var clock:PlaybackClock?
         var active=true,playing:Bool?,paused:AndroidPlayback?
         for line in reply.components(separatedBy:.newlines) {
             let field=line.trimmingCharacters(in:.whitespaces)
@@ -433,6 +474,12 @@ struct AndroidPlayback:Equatable {
                 let state=field[start.upperBound...].prefix(while:{$0 != "," && $0 != " "})
                 if state=="3" || state.hasPrefix("PLAYING") {playing=true}
                 if state=="2" || state.hasPrefix("PAUSED") {playing=false}
+                func number(_ key:String)->Double? {
+                    guard let pos=field.range(of:key) else{return nil}
+                    return Double(field[pos.upperBound...].prefix(while:{"0123456789.-".contains($0)}))
+                }
+                clock=PlaybackClock(elapsed:number("position=").map{$0/1000},duration:nil,
+                                    rate:playing==true ? number("speed=") ?? 1:0)
             } else if field.hasPrefix("metadata"),let running=playing {
                 playing=nil
                 guard let start=field.range(of:"description=") else{continue}
@@ -440,12 +487,12 @@ struct AndroidPlayback:Equatable {
                 let names=parts.filter{!$0.isEmpty && $0 != "null"}
                 let title=names.joined(separator:", ")
                 guard !title.isEmpty else{continue}
-                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running)
+                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock)
                 if running {return item}
                 if paused==nil {paused=item}
             }
         }
-        return paused
+        return rich ?? paused
     }
 }
 

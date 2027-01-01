@@ -1,5 +1,5 @@
 import Foundation
-precondition(!Kind.projector.automaticKeyboard && !Kind.console.automaticKeyboard)
+precondition(Kind.projector.automaticKeyboard && !Kind.console.automaticKeyboard)
 precondition(Kind.stick.automaticKeyboard && Kind.apple.automaticKeyboard && Kind.ya.automaticKeyboard)
 let suite = "BeamTests-"+UUID().uuidString
 let storage = UserDefaults(suiteName:suite)!
@@ -387,8 +387,10 @@ let runningSession="""
     state=PlaybackState {state=PLAYING(3), position=0}
     metadata: size=2, description=Море, Луна, null
 """
-precondition(AndroidPlayback.parse(pausedSession)==AndroidPlayback(title:"Podcast",playing:false))
-precondition(AndroidPlayback.parse(pausedSession+"\n"+runningSession)==AndroidPlayback(title:"Море, Луна",playing:true))
+let parsedPause=AndroidPlayback.parse(pausedSession)
+precondition(parsedPause?.title=="Podcast" && parsedPause?.playing==false && parsedPause?.clock?.elapsed==0.12)
+let parsedPlay=AndroidPlayback.parse(pausedSession+"\n"+runningSession)
+precondition(parsedPlay?.title=="Море, Луна" && parsedPlay?.playing==true)
 precondition(AndroidPlayback.parse(runningSession.replacingOccurrences(of:"active=true",with:"active=false"))==nil)
 precondition(AndroidPlayback.parse(pausedSession.replacingOccurrences(of:"Podcast",with:"null"))==nil)
 precondition(AndroidPlayback.parse("Permission Denial")==nil)
@@ -411,3 +413,15 @@ var automaticWidget=manualWidget
 automaticWidget.target=UUID()
 precondition(automaticWidget.url().host=="room")
 print("Direct widget address validation and automatic room link OK")
+let richTitle=Data("Серия 3".utf8).base64EncodedString()
+let rich=AndroidPlayback.parse("BEAM_MEDIA 3 62000 3640000 1.0 "+richTitle+"\n"+runningSession)!
+precondition(rich.title=="Серия 3" && rich.clock?.duration==3640)
+let start=Date(timeIntervalSince1970:0)
+let clock=PlaybackClock(elapsed:62,duration:3640,rate:1,stamp:start)!
+precondition(clock.label(at:start.addingTimeInterval(10))=="1:12 / 1:00:40")
+precondition(clock.label(at:start.addingTimeInterval(4000))=="1:00:40 / 1:00:40")
+precondition(PlaybackClock(elapsed:62,duration:.nan,rate:0,stamp:start)?.label(at:Date())=="1:02")
+precondition(PlaybackClock(elapsed:-1,duration:.infinity,rate:1)==nil)
+precondition(Snapshot.selection([automaticWidget],id:automaticWidget.id.uuidString,pinned:false)?.target==automaticWidget.target)
+precondition(Snapshot.selection([automaticWidget],id:"missing",pinned:true)==nil)
+print("Automatic room selection, Android metadata, playback progress and paused/live streams OK")

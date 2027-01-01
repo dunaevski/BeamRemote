@@ -2,7 +2,7 @@ import Foundation
 
 enum Kind:String,Codable,CaseIterable,Identifiable {
     case projector, stick, apple, ya, console
-    var automaticKeyboard:Bool { self == .stick || self == .apple || self == .ya }
+    var automaticKeyboard:Bool { self == .projector || self == .stick || self == .apple || self == .ya }
     var id:String { rawValue }
     var title:String {
         switch self {
@@ -172,6 +172,9 @@ struct Snapshot:Codable {
               bytes[0]==10 || (bytes[0]==192 && bytes[1]==168) ||
               (bytes[0]==172 && (16...31).contains(bytes[1])) else{return nil}
         return host
+    }
+    static func selection(_ rooms:[Snapshot],id:String?,pinned:Bool)->Snapshot? {
+        rooms.first{$0.id.uuidString==id} ?? (pinned ? nil:rooms.first)
     }
     static func manualProjector(_ host:String)->Snapshot {
         var row=empty

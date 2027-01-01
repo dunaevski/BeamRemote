@@ -355,10 +355,29 @@ final class StickADB {
     }
     #endif
     func nowPlaying()async throws->AndroidPlayback? {
-        // Only collect the media session fields needed by the widget.
-        let reply=try await execute("dumpsys media_session | grep -E '^[[:space:]]*(active=|state=|metadata:)'",inputTimeout:4)
-        return AndroidPlayback.parse(reply)
+        let dump="dumpsys media_session | grep -E '^[[:space:]]*(active=|state=|metadata[:=])'"
+        guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+              let data=try? Data(contentsOf:url),data.count<65536 else{
+            return AndroidPlayback.parse(try await execute(dump,inputTimeout:4))
+        }
+        let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
+        let script="""
+        umask 077
+        trap 'rm -f \(file)' EXIT
+        dd bs=1 count=\(data.count) of=\(file) 2>/dev/null && chmod 400 \(file)
+        if [ "$(wc -c < \(file))" -eq \(data.count) ]; then
+          CLASSPATH=\(file) app_process /system/bin BeamCatalog media 2>/dev/null
+        fi
+        \(dump)
+        """
+        return AndroidPlayback.parse(try await execute(script,input:data,inputTimeout:6))
     }
+    #if !WIDGET
+    func keyboardVisible()async throws->Bool {
+        let reply=try await execute("dumpsys input_method | grep -q 'mInputShown=true' && echo BEAM_IME",inputTimeout:3)
+        return reply.split(whereSeparator:{$0.isNewline}).contains("BEAM_IME")
+    }
+    #endif
     #if !WIDGET
     func search(_ request:TVSearchRequest,smartTube:Bool=false)async throws {
         if projectorMode && !smartTube {

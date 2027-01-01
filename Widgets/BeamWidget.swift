@@ -58,7 +58,7 @@ private enum DirectMedia {
             let client=try StickADB(device,background:true)
             let item=try await client.nowPlaying()
             result.media=item?.title;result.playing=item?.playing
-            result.status="Нет названия"
+            result.status="Плеер не передал название"
         } catch {result.status="Проверьте доступ ADB на проекторе"}
         result.updated=Date()
         cache.set(port,forKey:"port."+host)
@@ -75,18 +75,19 @@ struct Entry:TimelineEntry {
 struct Provider:AppIntentTimelineProvider {
     func placeholder(in context:Context)->Entry{Entry(date:Date(),data:.empty)}
     func snapshot(for configuration:SelectRoom,in context:Context)async->Entry {
+        let rooms=Snapshot.rooms
+        let id=configuration.room?.id ?? Snapshot.shared?.string(forKey:"lastRoom")
+        if let selected=Snapshot.selection(rooms,id:id,pinned:configuration.room != nil) {
+            let now=Date()
+            return Entry(date:now,data:selected.fresh(at:now))
+        }
         if let ip=configuration.projectorIP?.trimmingCharacters(in:.whitespacesAndNewlines),!ip.isEmpty {
             var manual=Snapshot.manualProjector(ip)
             manual.status=manual.projectorHost==nil ? "Проверьте IP в настройках виджета":"Прямое управление"
             manual.updated=Date()
             return Entry(date:Date(),data:manual)
         }
-        let rooms=Snapshot.rooms
-        let id=configuration.room?.id ?? Snapshot.shared?.string(forKey:"lastRoom")
-        let chosen=rooms.first{$0.id.uuidString==id}
-        let now=Date()
-        let data=chosen ?? (configuration.room == nil ? rooms.first:nil) ?? .empty
-        return Entry(date:now,data:data.fresh(at:now))
+        return Entry(date:Date(),data:.empty)
     }
     func timeline(for configuration:SelectRoom,in context:Context)async->Timeline<Entry>{
         var row=await snapshot(for:configuration,in:context)

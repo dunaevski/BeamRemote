@@ -93,12 +93,38 @@ public final class BeamCatalog {
             shell.getSystemService(Context.CLIPBOARD_SERVICE);
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Beam",text));
     }
+    // Read only presentation metadata made available by active media sessions.
+    private static void playback(Context context) throws Exception {
+        Context shell=context.createPackageContext("com.android.shell",0);
+        android.media.session.MediaSessionManager service=(android.media.session.MediaSessionManager)
+            shell.getSystemService(Context.MEDIA_SESSION_SERVICE);
+        for(android.media.session.MediaController controller:service.getActiveSessions(null)){
+            android.media.session.PlaybackState state=controller.getPlaybackState();
+            if(state==null || (state.getState()!=2 && state.getState()!=3))continue;
+            android.media.MediaMetadata meta=controller.getMetadata();
+            if(meta==null)continue;
+            CharSequence title=meta.getDescription().getTitle();
+            if(title==null || title.length()==0)continue;
+            long duration=meta.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION);
+            long position=state.getPosition(),stamp=state.getLastPositionUpdateTime();
+            float speed=state.getState()==3 ? state.getPlaybackSpeed():0;
+            if(position>=0 && stamp>0 && speed>0)
+                position+=(long)(Math.max(0,android.os.SystemClock.elapsedRealtime()-stamp)*speed);
+            String encoded=Base64.encodeToString(title.toString().getBytes("UTF-8"),Base64.NO_WRAP);
+            System.out.println("BEAM_MEDIA "+state.getState()+" "+position+" "+duration+" "+speed+" "+encoded);
+        }
+    }
     public static void main(String[] args)throws Exception {
         Looper.prepareMainLooper();
         Class<?> thread=Class.forName("android.app.ActivityThread");
         Object runtime=thread.getMethod("systemMain").invoke(null);
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
         system=context;
+        if(args.length==1 && args[0].equals("media")){
+            try {playback(context);} catch(Exception unavailable) { /* dumpsys fallback */ }
+            System.out.flush();
+            return;
+        }
         boolean input=args.length==1 && args[0].equals("input");
         String text=input ? System.getenv("BEAM_INPUT") : null;
         if(input){

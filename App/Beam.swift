@@ -198,8 +198,8 @@ struct Console:View {
         }
         .onChange(of:home.d.host){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.d.adbPort){_,_ in APKTransfer.shared.reset()}
-        .onChange(of:home.d.id){_,_ in APKTransfer.shared.reset()}
-        .onChange(of:home.consoleID){_,_ in APKTransfer.shared.reset()}
+        .onChange(of:home.d.id){_,_ in home.checkPlayerDevice();APKTransfer.shared.reset()}
+        .onChange(of:home.consoleID){_,_ in home.checkPlayerDevice();APKTransfer.shared.reset()}
         .onChange(of:home.keyboardRequest){_,_ in
             if home.d.kind.automaticKeyboard && home.consoleID==nil && phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil {
                 home.openPanel(.keyboard)
@@ -248,6 +248,12 @@ struct Console:View {
         HStack(spacing:10){
             tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
             tool("playpause.fill","Пауза или продолжение"){press("play")}
+            if home.canShowPlayer || home.playerSession != nil {
+                tool(home.playerSession==nil ? "rectangle.inset.filled":"xmark.rectangle",
+                     home.playerSession==nil ? "Показать мини-плеер на экране блокировки":"Закрыть мини-плеер"){
+                    home.togglePlayer()
+                }
+            }
             tool("mic.fill","Голосовой поиск"){home.assistant()}
                 .contextMenu{
                     Button{home.openPanel(.voice)}label:{Label("Голосовые команды Beam",systemImage:"waveform")}

@@ -438,7 +438,7 @@ final class APKFile:Identifiable {
     }
 }
 
-struct PlaybackClock:Equatable,Codable {
+struct PlaybackClock:Hashable,Codable {
     let elapsed:Double?
     let duration:Double?
     let rate:Double
@@ -459,6 +459,10 @@ struct PlaybackClock:Equatable,Codable {
         guard let elapsed else{return nil}
         let time=elapsed+max(0,date.timeIntervalSince(stamp))*rate
         return max(0,min(time,duration ?? time))
+    }
+    func seekTarget(forward:Bool,at date:Date)->Double? {
+        guard let current=position(at:date) else{return nil}
+        return min(duration ?? .greatestFiniteMagnitude,max(0,current+(forward ? 10:-10)))
     }
     func label(at date:Date)->String {
         var parts=[String]()

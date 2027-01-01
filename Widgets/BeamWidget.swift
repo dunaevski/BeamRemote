@@ -1,3 +1,4 @@
+import ActivityKit
 import SwiftUI
 import WidgetKit
 import AppIntents
@@ -229,6 +230,89 @@ struct KeyboardControl:ControlWidget {
 @main struct BeamWidgets:WidgetBundle {
     var body:some Widget {
         RemoteWidget()
+        BeamPlayerWidget()
         if #available(iOSApplicationExtension 18.0, *) {RemoteControl();PlaybackControl();VoiceControl();KeyboardControl()}
+    }
+}
+
+private struct PlayerPanel:View {
+    let context:ActivityViewContext<BeamPlayer>
+    private var state:BeamPlayer.ContentState {context.state}
+    private func control(_ command:String,_ icon:String,_ label:String)->some View {
+        Button(intent:PlayerAction(context.attributes,command)) {
+            Image(systemName:icon)
+                .font(.system(size:command=="play" ? 22:19,weight:.semibold))
+                .frame(width:command=="play" ? 64:44,height:44)
+                .foregroundStyle(command=="play" ? Color.black:Color.white)
+                .background(command=="play" ? Color.mint:Color.white.opacity(0.10),in:Capsule())
+        }.buttonStyle(.plain).accessibilityLabel(label)
+    }
+    var body:some View {
+        VStack(spacing:8) {
+            HStack(spacing:10) {
+                Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill")
+                    .font(.title2).foregroundStyle(.mint)
+                VStack(alignment:.leading,spacing:2) {
+                    Text(context.attributes.deviceName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(context.isStale ? "Обновите воспроизведение":state.title)
+                        .font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
+                }
+                Spacer(minLength:0)
+                control("close","xmark","Закрыть мини-плеер")
+            }
+            if !context.isStale,let clock=state.clock,let elapsed=clock.elapsed {
+                HStack(spacing:8) {
+                    if clock.rate==1 {
+                        let start=clock.stamp.addingTimeInterval(-elapsed)
+                        if let duration=clock.duration {
+                            Text(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
+                                .frame(width:64,alignment:.leading)
+                            ProgressView(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
+                                .labelsHidden().tint(.mint)
+                            Text(PlaybackClock.format(duration))
+                        } else {
+                            Text(start,style:.timer)
+                        }
+                    } else {
+                        Text(clock.label(at:clock.stamp))
+                        Spacer()
+                    }
+                }.monospacedDigit().font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            HStack(spacing:20) {
+                if context.isStale {
+                    control("refresh","arrow.clockwise","Обновить воспроизведение")
+                } else {
+                    let apple=context.attributes.apple
+                    let seekable = !apple || state.clock?.elapsed != nil
+                    if seekable {control("backward",apple ? "gobackward.10":"backward.fill",apple ? "Назад на 10 секунд":"Перемотать назад")}
+                    control("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
+                    if seekable {control("forward",apple ? "goforward.10":"forward.fill",apple ? "Вперёд на 10 секунд":"Перемотать вперёд")}
+                }
+            }
+        }.foregroundStyle(.white)
+    }
+}
+
+struct BeamPlayerWidget:Widget {
+    var body:some WidgetConfiguration {
+        ActivityConfiguration(for:BeamPlayer.self) { context in
+            PlayerPanel(context:context).padding(.horizontal,16).padding(.vertical,10)
+                .activityBackgroundTint(Color(red:0.06,green:0.08,blue:0.11))
+                .activitySystemActionForegroundColor(.white)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.bottom) {
+                    PlayerPanel(context:context)
+                }
+            } compactLeading: {
+                Image(systemName:"av.remote.fill").foregroundStyle(.mint)
+            } compactTrailing: {
+                Image(systemName:context.isStale ? "arrow.clockwise":(context.state.playing ? "waveform":"pause.fill"))
+                    .foregroundStyle(.mint)
+            } minimal: {
+                Image(systemName:"av.remote.fill").foregroundStyle(.mint)
+            }
+        }
     }
 }

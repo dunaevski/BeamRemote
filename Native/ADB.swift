@@ -304,6 +304,17 @@ final class StickADB {
         }
     }
     #if !WIDGET
+    func mediaKey(_ command:String)async throws {
+        let code:Int
+        switch command {
+        case "backward":code=89
+        case "forward":code=90
+        case "play":code=85
+        default:throw Self.invalid
+        }
+        let result=try await execute("input keyevent \(code) && echo BEAM_DONE",inputTimeout:5)
+        guard ProjectorCommand.accepted(result) else{throw Self.invalid}
+    }
     func verifyProjector()async throws {
         guard projectorMode else{throw Self.invalid}
         let result=try await execute("echo BEAM_READY")

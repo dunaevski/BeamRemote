@@ -1,6 +1,7 @@
 import Foundation
 import WidgetKit
 import AppIntents
+import ActivityKit
 
 struct RoomChoice:AppEntity {
     static var typeDisplayRepresentation:TypeDisplayRepresentation = "Комната"
@@ -125,5 +126,38 @@ final class ProjectorVolume:NSObject,URLSessionTaskDelegate,@unchecked Sendable 
         guard let http=response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else{throw URLError(.badServerResponse)}
         if let json=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
            let code=json["status"] as? Int,code != 0 {throw URLError(.badServerResponse)}
+    }
+}
+
+struct BeamPlayer:ActivityAttributes {
+    struct ContentState:Codable,Hashable {
+        let title:String
+        let playing:Bool
+        let clock:PlaybackClock?
+    }
+    let session:UUID
+    let deviceID:UUID
+    let deviceName:String
+    let apple:Bool
+}
+
+struct PlayerAction:LiveActivityIntent {
+    static var title:LocalizedStringResource="Мини-плеер Beam"
+    static var openAppWhenRun:Bool=false
+    static var isDiscoverable:Bool=false
+    @Parameter(title:"Сеанс") var session:String
+    @Parameter(title:"Команда") var command:String
+    init(){}
+    init(_ player:BeamPlayer,_ command:String){
+        session=player.session.uuidString
+        self.command=command
+    }
+    @MainActor func perform()async throws->some IntentResult {
+        #if !WIDGET
+        if let id=UUID(uuidString:session) {
+            try await Home.shared.playerAction(id,command)
+        }
+        #endif
+        return .result()
     }
 }

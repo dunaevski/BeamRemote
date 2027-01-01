@@ -301,25 +301,23 @@ import ItsytvCore
         UserDefaults.standard.set(data,forKey:"house2")
         do {try Vault.write(data,"house2")} catch {warning=error.localizedDescription}
     }
-    @Published private(set) var playerSession:UUID?
+    @Published private(set) var automaticPlayer=UserDefaults.standard.object(forKey:"automaticPlayer") as? Bool ?? true
+    private var autostart=PlayerAutostart()
+    private var playerSession:UUID?
     private var playerObserver:Task<Void,Never>?
     private var playerMissingSince:Date?
     private var playerBusy=false
     private var mediaTimer:Task<Void,Never>?
     private var mediaClient:StickADB?
     private var mediaDate:Date?
-    @Published private(set) var canReadDuration=false
-    @Published private(set) var readingDuration=false
-    func readDuration()async {
-        guard canReadDuration,!readingDuration else{return}
-        _=await refreshPlayback(d,epoch,readPanel:true)
-    }
+    private var needsDuration=false
+    private var lastPanelRead=Date.distantPast
     @Published private(set) var projectorMediaStatus:String?
     // Refresh after the last tap, outside the volume queue. iOS may decline
     // extra execution time, in which case the dated snapshot remains visible.
     private var widgetMedia:Task<Void,Never>?
-    private func scheduleWidgetMedia(_ device:Device){
-        guard Snapshot.shared != nil,device.id==d.id,consoleID==nil,
+    private func scheduleWidgetMedia(_ device:Device,readPanel:Bool=false){
+        guard device.id==d.id,consoleID==nil,
               device.projectorADB || device.usesADB else{return}
         widgetMedia?.cancel()
         let token=epoch
@@ -331,18 +329,15 @@ import ItsytvCore
             defer {UIApplication.shared.endBackgroundTask(lease)}
             do {try await Task.sleep(nanoseconds:600_000_000)} catch {return}
             guard token==epoch,volumeQueue.isEmpty else{return}
-            _=await refreshPlayback(device,token)
+            _=await refreshPlayback(device,token,readPanel:readPanel && needsDuration)
         }
     }
     private func refreshPlayback(_ device:Device,_ token:Int,retry:Bool=true,readPanel:Bool=false)async->UInt64 {
         guard mediaClient==nil,adb==nil,inputPanel==nil,consoleID==nil,
               let client=try? StickADB(device,background:true) else{return 5}
         mediaClient=client
-        if readPanel {readingDuration=true}
-        defer {
-            if mediaClient===client {mediaClient=nil}
-            if readPanel && token==epoch {readingDuration=false}
-        }
+        if readPanel {lastPanelRead=Date()}
+        defer {if mediaClient===client {mediaClient=nil}}
         do {
             var item=try await client.nowPlaying(readPanel:readPanel)
             item?.reuseDuration(title:media,clock:playbackClock)
@@ -354,8 +349,8 @@ import ItsytvCore
                 guard token==epoch,!Task.isCancelled else{return 15}
                 return await refreshPlayback(device,token,retry:false)
             }
-            canReadDuration=item?.smartTube==true && item?.clock?.duration==nil
-            let capture=canReadDuration && (item?.title != media || (playing==true && item?.playing==false))
+            needsDuration=item?.smartTube==true && item?.clock?.duration==nil
+            let capture=needsDuration && (item?.title != media || (playing != item?.playing && lastPanelRead.timeIntervalSinceNow < -3))
             let message:String?=device.projectorADB && item==nil ? "Ничего не воспроизводится":nil
             let statusChanged=projectorMediaStatus != message
             projectorMediaStatus=message
@@ -380,7 +375,7 @@ import ItsytvCore
         } catch {
             if readPanel || client.wasPreempted || Task.isCancelled || epoch != token {return 3}
             if device.projectorADB && consoleID==nil {
-                media=nil;playing=nil;playbackClock=nil;canReadDuration=false
+                media=nil;playing=nil;playbackClock=nil;needsDuration=false
                 projectorMediaStatus="Нет доступа ADB"
                 mediaDate=Date()
                 snapshot(true)
@@ -498,7 +493,7 @@ import ItsytvCore
     }
     func disconnect(){
         widgetMedia?.cancel();widgetMedia=nil
-        mediaTimer?.cancel();mediaTimer=nil;mediaClient?.cancel();mediaClient=nil;mediaDate=nil;projectorMediaStatus=nil;canReadDuration=false;readingDuration=false
+        mediaTimer?.cancel();mediaTimer=nil;mediaClient?.cancel();mediaClient=nil;mediaDate=nil;projectorMediaStatus=nil;needsDuration=false;lastPanelRead = .distantPast
         cecTask?.cancel();cecTask=nil;wakeStatus="";projectorOffline=false;checkingProjector=false
         closeInput();endHold();repeatPending=false
         sourceNotice="";wakeAfterSwitch=nil;switching=UUID()
@@ -662,6 +657,9 @@ import ItsytvCore
             if self.ready {self.projectorOffline=false}
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
+            if self.ready,self.needsDuration,["enter","left","right"].contains(cmd),self.lastPanelRead.timeIntervalSinceNow < -5 {
+                self.scheduleWidgetMedia(self.d,readPanel:true)
+            }
             if cmd=="enter",self.ready,self.lastKeyboardRequest == .distantPast {self.checkRemoteKeyboard()}
             self.snapshot(self.ready)
         }
@@ -954,7 +952,10 @@ import ItsytvCore
             guard console==nil else{return}
             let device=d,token=epoch
             Task {
-                do {try await projectorPlayback(device)}
+                do {
+                    try await projectorPlayback(device)
+                    if epoch==token {scheduleWidgetMedia(device)}
+                }
                 catch {if token==epoch {sourceNotice=error.localizedDescription}}
             }
         case .ya:helper(cmd)
@@ -1179,14 +1180,18 @@ extension Home {
     }
 }
 
-// A Live Activity is opt-in and bound to the selected device, even after a cold launch.
+// Live Activities stay bound to the selected device, even after a cold launch.
 extension Home {
     private var player:Activity<BeamPlayer>? {
         guard let playerSession else{return nil}
         return Activity<BeamPlayer>.activities.first{$0.attributes.session==playerSession}
     }
-    var canShowPlayer:Bool {
-        ready && consoleID==nil && playing != nil && (d.kind == .apple || d.projectorADB || d.usesADB)
+    func setAutomaticPlayer(_ enabled:Bool){
+        automaticPlayer=enabled
+        UserDefaults.standard.set(enabled,forKey:"automaticPlayer")
+        autostart=PlayerAutostart()
+        if enabled {startPlayerIfNeeded()}
+        else {closePlayer()}
     }
     private func observePlayer(_ activity:Activity<BeamPlayer>){
         playerSession=activity.attributes.session
@@ -1195,6 +1200,7 @@ extension Home {
             for await state in activity.activityStateUpdates {
                 guard !Task.isCancelled,self?.playerSession==activity.attributes.session else{return}
                 if state == .dismissed || state == .ended {
+                    self?.autostart.dismiss(device:activity.attributes.deviceID,title:activity.content.state.title)
                     self?.playerSession=nil
                     return
                 }
@@ -1215,34 +1221,40 @@ extension Home {
     private func playerContent(_ state:BeamPlayer.ContentState)->ActivityContent<BeamPlayer.ContentState> {
         ActivityContent(state:state,staleDate:Date().addingTimeInterval(90))
     }
-    func togglePlayer(){
-        if playerSession != nil {closePlayer();return}
-        guard canShowPlayer,let playing else{return}
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            warning="Разрешите Live Activities для Beam в настройках iPhone."
-            return
-        }
+    private var playerTitle:String {String((media ?? "Воспроизведение").prefix(160))}
+    private func startPlayerIfNeeded(){
+        guard playerSession==nil,ready,consoleID==nil,
+              d.kind == .apple || d.projectorADB || d.usesADB,
+              autostart.shouldStart(device:d.id,title:playerTitle,playing:playing==true,
+                                    enabled:automaticPlayer,foreground:UIApplication.shared.applicationState == .active),
+              ActivityAuthorizationInfo().areActivitiesEnabled else{return}
+        autostart=PlayerAutostart()
         let attributes=BeamPlayer(session:UUID(),deviceID:d.id,deviceName:d.name,apple:d.kind == .apple)
-        let state=BeamPlayer.ContentState(title:String((media ?? "Воспроизведение").prefix(160)),playing:playing,clock:playbackClock)
+        let state=BeamPlayer.ContentState(title:playerTitle,playing:true,clock:playbackClock)
         do {
             let activity=try Activity.request(attributes:attributes,content:playerContent(state),pushType:nil)
             observePlayer(activity)
-        } catch {warning="Не удалось открыть мини-плеер. "+error.localizedDescription}
+        } catch {
+            // Do not repeatedly prompt or retry on every metadata poll.
+            autostart.dismiss(device:d.id,title:playerTitle)
+            warning="Не удалось открыть мини-плеер. "+error.localizedDescription
+        }
     }
     private func syncPlayer(force:Bool=false)async {
-        guard let activity=player else{return}
-        guard activity.attributes.deviceID==d.id,consoleID==nil else{closePlayer();return}
         guard let playing else {
             // MRP briefly has no queue during reconnection.
             if d.kind == .apple {
                 if playerMissingSince==nil {playerMissingSince=Date()}
                 if (playerMissingSince?.timeIntervalSinceNow ?? 0) > -4 {return}
             }
-            closePlayer()
+            autostart=PlayerAutostart()
+            if playerSession != nil {closePlayer()}
             return
         }
         playerMissingSince=nil
-        let state=BeamPlayer.ContentState(title:String((media ?? "Воспроизведение").prefix(160)),playing:playing,clock:playbackClock)
+        guard let activity=player else{startPlayerIfNeeded();return}
+        guard activity.attributes.deviceID==d.id,consoleID==nil else{closePlayer();return}
+        let state=BeamPlayer.ContentState(title:playerTitle,playing:playing,clock:playbackClock)
         let old=activity.content.state
         let now=Date()
         let delta=abs((state.clock?.position(at:now) ?? -1)-(old.clock?.position(at:now) ?? -1))
@@ -1253,7 +1265,12 @@ extension Home {
     }
     func playerAction(_ session:UUID,_ command:String)async throws {
         guard let activity=player,activity.attributes.session==session else{return}
-        guard command != "close",activity.attributes.deviceID==d.id,consoleID==nil else{closePlayer();return}
+        if command=="close" {
+            autostart.dismiss(device:activity.attributes.deviceID,title:activity.content.state.title)
+            closePlayer()
+            return
+        }
+        guard activity.attributes.deviceID==d.id,consoleID==nil else{closePlayer();return}
         guard ["play","forward","backward","refresh"].contains(command) else{return}
         // Serialize repeated taps so each seek uses the latest reported position.
         while playerBusy {

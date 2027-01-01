@@ -290,12 +290,6 @@ struct Console:View {
         HStack(spacing:10){
             tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
             tool("playpause.fill","Пауза или продолжение"){press("play")}
-            if home.canShowPlayer || home.playerSession != nil {
-                tool(home.playerSession==nil ? "rectangle.inset.filled":"xmark.rectangle",
-                     home.playerSession==nil ? "Показать мини-плеер на экране блокировки":"Закрыть мини-плеер"){
-                    home.togglePlayer()
-                }
-            }
             tool("mic.fill","Голосовой поиск"){home.assistant()}
                 .contextMenu{
                     Button{home.openPanel(.voice)}label:{Label("Голосовые команды Beam",systemImage:"waveform")}
@@ -386,13 +380,6 @@ struct Console:View {
             } else if home.showWakeButton {
                 Color.clear.frame(width:44,height:44)
             } else if home.d.kind != .ya {
-                if home.canReadDuration {
-                    Button {Task {await home.readDuration()}} label:{
-                        if home.readingDuration {BeamSkeleton(radius:14).frame(width:28,height:28)}
-                        else {Image(systemName:"clock.arrow.circlepath")}
-                    }.frame(width:38,height:44).disabled(home.readingDuration)
-                        .accessibilityLabel("Обновить длительность").accessibilityHint("Откройте панель воспроизведения SmartTube")
-                }
                 Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
                     .accessibilityLabel("Питание")
             } else {

@@ -155,7 +155,7 @@ struct Dashboard:View {
                         } else if s.projectorHost==nil {
                             Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    } else {Text(Snapshot.shared==nil ? "Для названия пульта нужна общая группа Beam":"Откройте Beam и выберите пульт").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+                    } else {Text(Snapshot.shared==nil ? "Кнопки управляют выбранным пультом через Beam":"Откройте Beam и выберите пульт").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
                     if s.target != nil || s.projectorHost != nil || (s.updated==nil && Snapshot.rooms.isEmpty) {
                         HStack(spacing:4){
                             Link(destination:s.url()){
@@ -262,6 +262,48 @@ private struct PlayerPanel:View {
                 .background(command=="play" ? Color.mint:Color.white.opacity(0.10),in:Capsule())
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
+    var close:some View {control("close","xmark","Закрыть мини-плеер")}
+    @ViewBuilder var islandTime:some View {
+        if !context.isStale,let clock=state.clock,let elapsed=clock.elapsed {
+            HStack(spacing:3) {
+                if clock.rate==1 {
+                    let start=clock.stamp.addingTimeInterval(-elapsed)
+                    if let duration=clock.duration {
+                        Text(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
+                    } else {Text(start,style:.timer)}
+                } else {Text(PlaybackClock.format(elapsed))}
+            }.font(.caption.monospacedDigit()).foregroundStyle(.mint)
+                .frame(width:68,height:40,alignment:.leading).lineLimit(1)
+        } else {
+            Image(systemName:"av.remote.fill").foregroundStyle(.mint).frame(height:40)
+        }
+    }
+    var controls:some View {
+        HStack(spacing:20) {
+            if context.isStale {
+                control("refresh","arrow.clockwise","Обновить воспроизведение")
+            } else {
+                let apple=context.attributes.apple
+                let seekable = !apple || state.clock?.elapsed != nil
+                if seekable {control("backward",apple ? "gobackward.10":"backward.fill",apple ? "Назад на 10 секунд":"Перемотать назад")}
+                control("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
+                if seekable {control("forward",apple ? "goforward.10":"forward.fill",apple ? "Вперёд на 10 секунд":"Перемотать вперёд")}
+            }
+        }
+    }
+    var island:some View {
+        VStack(spacing:5) {
+            HStack(spacing:6) {
+                Text(context.isStale ? "Обновить данные":state.title)
+                    .font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
+                if !context.isStale,let total=state.clock?.duration {
+                    Text("· "+PlaybackClock.format(total)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            controls
+        }.foregroundStyle(.white).dynamicTypeSize(...DynamicTypeSize.large)
+            .padding(.horizontal,8).padding(.bottom,5)
+    }
     var body:some View {
         VStack(spacing:8) {
             HStack(spacing:10) {
@@ -273,7 +315,7 @@ private struct PlayerPanel:View {
                         .font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
                 }
                 Spacer(minLength:0)
-                control("close","xmark","Закрыть мини-плеер")
+                close
             }
             if !context.isStale,let clock=state.clock,let elapsed=clock.elapsed {
                 HStack(spacing:8) {
@@ -294,17 +336,7 @@ private struct PlayerPanel:View {
                     }
                 }.monospacedDigit().font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            HStack(spacing:20) {
-                if context.isStale {
-                    control("refresh","arrow.clockwise","Обновить воспроизведение")
-                } else {
-                    let apple=context.attributes.apple
-                    let seekable = !apple || state.clock?.elapsed != nil
-                    if seekable {control("backward",apple ? "gobackward.10":"backward.fill",apple ? "Назад на 10 секунд":"Перемотать назад")}
-                    control("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
-                    if seekable {control("forward",apple ? "goforward.10":"forward.fill",apple ? "Вперёд на 10 секунд":"Перемотать вперёд")}
-                }
-            }
+            controls
         }.foregroundStyle(.white)
     }
 }
@@ -317,8 +349,14 @@ struct BeamPlayerWidget:Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    PlayerPanel(context:context).islandTime
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    PlayerPanel(context:context).close
+                }
                 DynamicIslandExpandedRegion(.bottom) {
-                    PlayerPanel(context:context)
+                    PlayerPanel(context:context).island
                 }
             } compactLeading: {
                 Image(systemName:"av.remote.fill").foregroundStyle(.mint)

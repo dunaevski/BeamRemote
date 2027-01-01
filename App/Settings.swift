@@ -1,3 +1,4 @@
+import ActivityKit
 import SwiftUI
 import UniformTypeIdentifiers
 import ItsytvCore
@@ -44,6 +45,43 @@ struct RemoteSettings:View {
     }
 }
 
+private struct WidgetAccess:View {
+    private let group=Bundle.main.object(forInfoDictionaryKey:"BeamGroup") as? String ?? ""
+    @State private var appProfile:Bool?
+    @State private var widgetProfile:Bool?
+    @State private var missingWidget=false
+    private func permission(_ url:URL)->Bool? {
+        guard let data=try? Data(contentsOf:url.appendingPathComponent("embedded.mobileprovision")) else{return nil}
+        return GroupPermission.allowed(group,profile:data)
+    }
+    private func status(_ value:Bool?)->String {
+        guard let value else{return "Нет данных"}
+        return value ? "Разрешена":"Не разрешена"
+    }
+    var body:some View {
+        Section {
+            LabeledContent("Общая группа",value:Snapshot.shared==nil ? "Недоступна":"Доступна Beam")
+            DisclosureGroup("Проверка подписи") {
+                Text(group).font(.footnote.monospaced()).textSelection(.enabled)
+                LabeledContent("Профиль Beam",value:status(appProfile))
+                LabeledContent("Профиль виджета",value:missingWidget ? "Нет расширения":status(widgetProfile))
+                Text("При подписи сохраните BeamWidgets.appex. Оба профиля и обе подписи должны разрешать указанную группу. Профиль без группы нужно заменить или перевыпустить.").font(.footnote)
+            }
+        } header:{Text("Виджеты")} footer:{
+            if Snapshot.shared==nil {
+                Text("Без общей группы кнопки виджета работают через Beam. Название и время видео доступны в мини-плеере.")
+            } else {
+                Text("Виджет получает выбранный пульт из Beam. При первом чтении медиаданных подтвердите доступ ADB на проекторе.")
+            }
+        }.onAppear {
+            appProfile=permission(Bundle.main.bundleURL)
+            let widget=Bundle.main.bundleURL.appendingPathComponent("PlugIns/BeamWidgets.appex")
+            missingWidget = !FileManager.default.fileExists(atPath:widget.path)
+            widgetProfile=permission(widget)
+        }
+    }
+}
+
 struct SettingsScreen:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
@@ -64,10 +102,14 @@ struct SettingsScreen:View {
                     NavigationLink{BackupScreen(home:home)}label:{Label("Резервная копия",systemImage:"externaldrive.fill")}
                 }
                 Section {
-                    LabeledContent("Общая группа",value:Snapshot.shared==nil ? "Недоступна":"Доступна Beam")
-                } header:{Text("Виджеты")} footer:{
-                    Text("Виджет берёт пульт и параметры подключения из Beam. Для обмена данными у приложения и виджета должна быть общая группа. При первом чтении медиаданных подтвердите доступ ADB на проекторе.")
+                    Toggle("Автозапуск мини-плеера",isOn:Binding(get:{home.automaticPlayer},set:{home.setAutomaticPlayer($0)}))
+                    if home.automaticPlayer && !ActivityAuthorizationInfo().areActivitiesEnabled {
+                        Text("Разрешите Live Activities в настройках iPhone для Beam.").font(.footnote)
+                    }
+                } header:{Text("Воспроизведение")} footer:{
+                    Text("Когда Beam открыт и видео играет, название и кнопки управления появляются на экране блокировки и в Dynamic Island. Крестик скрывает мини-плеер до следующего видео.")
                 }
+                WidgetAccess()
                 Section("О приложении"){
                     LabeledContent("Версия",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")
                     LabeledContent("Сборка",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")

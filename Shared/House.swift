@@ -147,6 +147,32 @@ struct House:Codable {
     }
 }
 
+// A dismissal applies to the current item, including pauses and reconnects.
+struct PlayerAutostart {
+    private var dismissedDevice:UUID?
+    private var dismissedTitle:String?
+    mutating func dismiss(device:UUID,title:String) {
+        dismissedDevice=device
+        dismissedTitle=title
+    }
+    func shouldStart(device:UUID,title:String,playing:Bool,enabled:Bool,foreground:Bool)->Bool {
+        enabled && foreground && playing && (device != dismissedDevice || title != dismissedTitle)
+    }
+}
+
+// A provisioning profile describes allowed groups, not the final signed entitlements.
+// Return only the permission status. Never retain or display profile data.
+enum GroupPermission {
+    static func allowed(_ group:String,profile:Data)->Bool? {
+        guard !group.isEmpty,let start=profile.range(of:Data("<?xml".utf8)),
+              let end=profile.range(of:Data("</plist>".utf8),in:start.lowerBound..<profile.endIndex),
+              let plist=try? PropertyListSerialization.propertyList(from:profile.subdata(in:start.lowerBound..<end.upperBound),format:nil) as? [String:Any],
+              let entitlements=plist["Entitlements"] as? [String:Any] else{return nil}
+        let groups=entitlements["com.apple.security.application-groups"] as? [String] ?? []
+        return groups.contains(group) || groups.contains("*")
+    }
+}
+
 struct Snapshot:Codable {
     var id:UUID
     var name:String

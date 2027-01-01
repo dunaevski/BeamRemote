@@ -143,7 +143,16 @@ enum ProjectorCommand {
     func script(preferProjectivy:Bool)->String {
         switch self {
         case .home:return "input keyevent 3 && echo BEAM_DONE"
-        case .assistant:return "am start -W -a android.intent.action.VOICE_ASSIST 2>&1 | grep -q '^Status: ok' && echo BEAM_DONE || (input keyevent 231 && echo BEAM_DONE)"
+        case .assistant:
+            // Android 6 Katniss has no VOICE_ASSIST and ignores key 231. Check its window.
+            return """
+            am start -W -a android.intent.action.ASSIST -n com.google.android.katniss/.search.SearchActivity >/dev/null 2>&1
+            for i in 1 2 3; do
+              if dumpsys window | grep 'mCurrentFocus=' | grep -q 'com[.]google[.]android[.]katniss/'; then echo BEAM_DONE; exit 0; fi
+              sleep 1
+            done
+            exit 1
+            """
         case .playback:
             // SmartTube handles KEYCODE_MEDIA_PLAY_PAUSE in its player.
             return """
@@ -301,47 +310,53 @@ struct StickIME {
     }
 }
 
-enum SpokenAction:Equatable {
-    case key(String),source(Int),device(Kind),app(String),dictate(String),search(String),playback(Bool)
-    static func parse(_ raw:String)->SpokenAction {
-        let clean=raw.trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters))
-        let phrase=clean.lowercased().replacingOccurrences(of:"ё",with:"е")
-        switch phrase {
-        case "пауза","поставь на паузу","поставить на паузу","останови","стоп":return .playback(false)
-        case "продолжить","продолжи","старт","воспроизведение","продолжи воспроизведение":return .playback(true)
-        case "громче","погромче","прибавь звук","сделай громче","прибавь громкость":return .key("volumeup")
-        case "тише","потише","убавь звук","сделай тише","убавь громкость":return .key("volumedown")
-        case "назад","вернись":return .key("back")
-        case "домой","главный экран":return .key("home")
-        case "вверх":return .key("up")
-        case "вниз":return .key("down")
-        case "влево":return .key("left")
-        case "вправо":return .key("right")
-        case "окей","ок","выбрать":return .key("enter")
-        case "hdmi 1","hdmi один":return .source(1)
-        case "hdmi 2","hdmi два":return .source(2)
-        case "hdmi 3","hdmi три":return .source(3)
-        default:
-            for prefix in ["найди ","поищи ","поиск "] where phrase.hasPrefix(prefix) {
-                return .search(String(clean.dropFirst(prefix.count)))
-            }
-            if phrase.hasPrefix("введи ") {return .dictate(String(clean.dropFirst(6)))}
-            var target=phrase
-            for prefix in ["переключи на ","переключись на ","выбери ","на "] where target.hasPrefix(prefix) {
-                target=String(target.dropFirst(prefix.count));break
-            }
-            switch target {
-            case "проектор":return .device(.projector)
-            case "стик","тв стик","tv stick","тв stick":return .device(.stick)
-            case "свич","switch","nintendo switch":return .device(.console)
-            case "apple tv","эпл тв","эппл тв","эппл ти ви","apple тиви":return .device(.apple)
-            default:break
-            }
-            for prefix in ["открой ","запусти "] where phrase.hasPrefix(prefix) {
-                return .app(String(phrase.dropFirst(prefix.count)))
-            }
-            return .dictate(raw)
+// A dictated search. Beam has no spoken commands of its own.
+enum SpokenQuery {
+    static func clean(_ raw:String)->String {
+        let text=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        for prefix in ["найди ","поищи ","поиск "] where text.lowercased().hasPrefix(prefix) {
+            let rest=text.dropFirst(prefix.count).trimmingCharacters(in:.whitespaces)
+            return rest.isEmpty ? text:rest
         }
+        return text
+    }
+}
+
+// Speech level for the Android TV voice channel, mono 16-bit at 8 kHz.
+// Quiet speech is raised without clipping. Only levels are kept, never audio.
+struct VoiceLevel {
+    var rate=8000.0
+    private static let target=12000.0,floor=1000.0
+    private var envelope=VoiceLevel.floor
+    private var noise=60.0
+    private var voiced=0.0,silence=0.0
+    private(set) var gain=1.0
+    private(set) var peak=0
+    var heard:Bool {voiced>=0.2}
+    var finished:Bool {heard && silence>=2}
+    mutating func process(_ data:Data)->Data {
+        var samples=[Int16](repeating:0,count:data.count/2)
+        guard !samples.isEmpty else{return data}
+        _=samples.withUnsafeMutableBytes{data.copyBytes(to:$0)}
+        var top=0,sum=0.0
+        for value in samples {
+            top=max(top,Int(value.magnitude));sum+=Double(value)*Double(value)
+        }
+        let seconds=Double(samples.count)/rate
+        let rms=(sum/Double(samples.count)).squareRoot()
+        peak=max(peak,top)
+        if rms>max(150,noise*3) {voiced+=seconds;silence=0} else {silence+=seconds}
+        noise=max(1,min(rms,noise*pow(1.35,seconds)))
+        envelope=max(Self.floor,Double(top),envelope*exp(-seconds/1.5))
+        // The envelope never falls below this block's peak, so gain cannot clip it.
+        let next=max(1,Self.target/envelope)
+        let start=min(gain,next),step=(next-start)/Double(samples.count)
+        for i in samples.indices {
+            let value=Double(samples[i])*(start+step*Double(i+1))
+            samples[i]=Int16(max(-32767,min(32767,value.rounded())))
+        }
+        gain=next
+        return samples.withUnsafeBytes{Data($0)}
     }
 }
 
@@ -691,9 +706,10 @@ struct TVSearchRequest {
         input=Data((cleaned+"\nhttps://www.google.com/search?q="+encoded+"\n").utf8)
     }
     // Android 6 Katniss does not resolve a package-only SEARCH intent.
+    // Without clear-task every search adds a window, and Back returns to the previous one.
     var googleCommand:(service:String,input:Data) {
         let script="""
-        am start -W -a android.intent.action.SEARCH -n com.google.android.katniss/.search.SearchActivity --es query "$q" --es user_query "$q" 2>&1 | grep -q 'Status: ok' || { echo BEAM_LAUNCH_ERROR; exit 1; }
+        am start -W --activity-clear-task -a android.intent.action.SEARCH -n com.google.android.katniss/.search.SearchActivity --es query "$q" --es user_query "$q" 2>&1 | grep -q 'Status: ok' || { echo BEAM_LAUNCH_ERROR; exit 1; }
         for i in 1 2 3; do
           sleep 1
           if dumpsys window | grep 'mCurrentFocus=' | grep -q 'com[.]google[.]android[.]katniss/.*Search'; then

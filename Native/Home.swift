@@ -1154,14 +1154,15 @@ import ItsytvCore
 }
 
 enum InputPanel:String,Identifiable {
-    case voice,keyboard,stickVoice,search,smartTube
+    case keyboard,stickVoice,siriVoice,search,smartTube
     var isSearch:Bool {self == .search || self == .smartTube}
     var id:String {rawValue}
 }
 extension Home {
     func assistant(){
         BeamLog.add(d.kind.rawValue+" mic: opened")
-        openPanel(console == nil ? .search:.voice)
+        // The stick and Apple TV hear the iPhone directly. The projector gets a dictated search.
+        if (d.kind == .stick || d.kind == .apple) && console==nil {nativeAssistant()} else {openPanel(.search)}
     }
     func searchTV(_ text:String,smartTube:Bool=false)async throws {
         guard console==nil,let request=TVSearchRequest(text) else{throw BeamError.message("Проверьте длину запроса.")}
@@ -1175,7 +1176,7 @@ extension Home {
             // Reuse the same target without resetting it on retries.
             for delay in [1200,900,1400] {
                 try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
-                guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
+                guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
                 guard ready else{throw BeamError.message("Apple TV отключился.")}
                 tv.updateRemoteText(request.query)
                 if tv.keyboardFocused {break}
@@ -1183,7 +1184,7 @@ extension Home {
         } else if device.kind == .ya {
             try await typeText(request.query)
             try await Task.sleep(nanoseconds:350_000_000)
-            guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
+            guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
             press("enter")
         } else {
             if device.kind == .stick,ready {
@@ -1196,11 +1197,11 @@ extension Home {
                 }
                 for _ in 0..<20 {
                     try await Task.sleep(nanoseconds:150_000_000)
-                    guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
+                    guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
                     if Stick.shared.keyboardRevision != previous {
                         try await typeText(request.query)
                         try await Task.sleep(nanoseconds:400_000_000)
-                        guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
+                        guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
                         _=Stick.shared.send("submit",device.host)
                         return
                     }
@@ -1215,7 +1216,7 @@ extension Home {
         }
     }
     func nativeAssistant(){
-        if console != nil || d.kind == .ya {openPanel(.voice);return}
+        guard console==nil else{return}
         let device=d,token=epoch
         switch device.kind {
         case .stick:
@@ -1223,21 +1224,28 @@ extension Home {
             openPanel(.stickVoice)
         case .apple:
             guard ready else{warning="Подключите Apple TV.";return}
-            tv.pressButton(.siri)
+            openPanel(.siriVoice)
         case .projector:
             Task {
                 if device.projectorADB {
                     do {try await StickADB(device).projector(.assistant);return}
                     catch {guard epoch==token else{return}}
                 }
-                let sent=await ProjectorKey.send(231,host:device.host,hold:false)
-                if !sent && token==epoch {warning="Голосовой поиск недоступен. Удерживайте микрофон для команд Beam."}
+                let sent=await ProjectorKey.send(84,host:device.host,hold:false)
+                if !sent && token==epoch {warning="Помощник проектора недоступен. Нажмите микрофон для поиска Google."}
             }
         default:break
         }
     }
+    var siriEndpoints:Int {tv.siriEndpoints}
+    func startSiri(_ done:@escaping (Bool)->Void){
+        guard d.kind == .apple,ready,console==nil else{done(false);return}
+        tv.startSiri(completion:done)
+    }
+    func sendSiri(_ packets:[Data]){tv.sendSiri(packets)}
+    func stopSiri(){tv.stopSiri()}
     func openPanel(_ panel:InputPanel){
-        guard console==nil || panel == .voice else{return}
+        guard console==nil else{return}
         inputPanel=panel
     }
     func typeText(_ text:String)async throws {
@@ -1274,36 +1282,6 @@ extension Home {
             guard let code=try Vault.read(device.id.uuidString) else{throw BeamError.message("Подключите Beam TV 3.0.")}
             _=try await BridgeClient.send(device.host,code,"text",text)
         case .console:throw BeamError.message("У Switch нет удалённого ввода.")
-        }
-    }
-    func spoken(_ action:SpokenAction)throws {
-        switch action {
-        case .device(let kind):
-            let options=room.devices.filter{$0.kind==kind}
-            let projector=room.projector(for:d)
-            let linked=options.filter{kind == .projector ? $0.id==projector?.id:$0.receiver==projector?.id}
-            guard let item=linked.count==1 ? linked.first:(options.count==1 ? options.first:nil) else{
-                throw BeamError.message("Выберите устройство в этой комнате вручную.")
-            }
-            activate(item)
-        case .playback(let shouldPlay):
-            if playing != shouldPlay {try spoken(.key("play"))}
-        case .key(let key):
-            guard console==nil || key.hasPrefix("volume") else{throw BeamError.message("Для Switch доступны громкость и выбор входа.")}
-            guard ready || d.kind == .projector else{throw BeamError.message("Подождите подключения пульта.")}
-            press(key)
-        case .source(let inputNumber):
-            if inputNumber==0,let p=room.projector(for:d) {returnToProjector(p)}
-            else if let item=sources.first(where:{$0.input==inputNumber}) {input(item.id)}
-            else {throw BeamError.message("В этой комнате нет такого входа.")}
-        case .app(let name):
-            let aliases=["ютуб":"youtube","ютюб":"youtube","нетфликс":"netflix","музыку":"музыка","настройки":"настройки"]
-            let target=aliases[name] ?? name
-            guard console==nil,let item=tiles.first(where:{$0.name.lowercased().replacingOccurrences(of:"ё",with:"е")==target}) else{
-                throw BeamError.message("Приложение не найдено. Назовите его как в списке.")
-            }
-            launch(item)
-        case .dictate,.search:throw BeamError.message("Для поиска выберите пульт медиаплеера.")
         }
     }
 }

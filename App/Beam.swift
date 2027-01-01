@@ -265,6 +265,8 @@ struct Console:View {
         .sheet(item:$home.inputPanel){panel in
             if panel == .stickVoice {
                 StickVoiceSheet(home:home).presentationDetents([.medium])
+            } else if panel == .siriVoice {
+                SiriSheet(home:home).presentationDetents([.medium])
             } else {
                 InputSheet(home:home,panel:panel)
                     .presentationDetents(panel == .keyboard ? [.height(180),.large]:[.medium,.large])
@@ -306,14 +308,10 @@ struct Console:View {
         HStack(spacing:10){
             tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
             tool("playpause.fill","Пауза или продолжение"){press("play")}
-            tool("mic.fill","Голосовой поиск"){home.assistant()}
+            tool("mic.fill",home.d.kind == .stick ? "Google Ассистент":home.d.kind == .apple ? "Siri":"Голосовой поиск"){home.assistant()}
                 .contextMenu{
-                    Button{home.openPanel(.voice)}label:{Label("Голосовые команды Beam",systemImage:"waveform")}
-                    if home.d.kind == .apple {
-                        Button{home.nativeAssistant()}label:{Label("Кнопка Siri",systemImage:"waveform.circle")}
-                        Text("Команда Siri не передаёт звук с iPhone.")
-                    } else if home.d.kind == .stick {
-                        Button{home.nativeAssistant()}label:{Label("Google Ассистент",systemImage:"waveform.circle")}
+                    if home.d.kind == .stick || home.d.kind == .apple {
+                        Button{home.openPanel(.search)}label:{Label("Поиск диктовкой",systemImage:"magnifyingglass")}
                     } else if home.d.kind == .projector {
                         Button{home.openPanel(.smartTube)}label:{Label("Поиск в SmartTube",systemImage:"play.rectangle")}
                         Button{home.nativeAssistant()}label:{Label("Помощник проектора",systemImage:"mic.fill")}
@@ -395,8 +393,7 @@ struct Console:View {
                 }
             }.frame(maxWidth:.infinity,minHeight:48)
             if home.console != nil {
-                Button{home.openPanel(.voice)}label:{Image(systemName:"mic.fill").frame(width:44,height:44)}
-                    .accessibilityLabel("Голосовая команда")
+                Color.clear.frame(width:44,height:44)
             } else if home.projectorWaiting || home.stickConnecting {
                 BeamSkeleton(radius:18).frame(width:36,height:36).padding(4)
             } else if home.showWakeButton {

@@ -393,6 +393,39 @@ public final class AppleTVManager {
         }
     }
 
+    // MARK: - Siri
+
+    /// Grows each time the Apple TV stops listening to Siri audio.
+    public private(set) var siriEndpoints = 0
+
+    /// Holds Siri; `completion` runs on the main queue and tells whether the Apple TV accepted it.
+    public func startSiri(completion: @escaping (Bool) -> Void) {
+        guard connectionStatus == .connected, let connection else {
+            completion(false)
+            return
+        }
+        inputCount &+= 1
+        connection.sendEvent(
+            name: "_interest",
+            content: .dictionary([("_regEvents", .array([.string("_siriEndpoint")]))])
+        )
+        connection.sendRequest(eventName: "_siriStart", content: SiriVoice.hold, responseHandler: { response in
+            let accepted = response["_em"] == nil
+            if !accepted { log.warning("Siri start was refused") }
+            DispatchQueue.main.async { completion(accepted) }
+        })
+    }
+
+    /// Up to five 20 ms Opus packets. Call no faster than real time.
+    public func sendSiri(_ packets: [Data]) {
+        guard !packets.isEmpty else { return }
+        connection?.sendEvent(name: "_siA", content: SiriVoice.content(packets))
+    }
+
+    public func stopSiri() {
+        connection?.sendRequest(eventName: "_siriStop", content: SiriVoice.hold)
+    }
+
     /// Button currently held down from the keyboard (between `pressDown` and `release`).
     public private(set) var heldButton: CompanionButton?
 
@@ -1234,6 +1267,18 @@ public final class AppleTVManager {
         case CompanionMessageType.response.rawValue:
             let xid = message["_x"]?.intValue ?? -1
             connection?.dispatchResponse(xid: xid, message: message)
+
+        case CompanionMessageType.request.rawValue where message["_i"]?.stringValue == "_siriEndpoint":
+            // The Apple TV stopped listening and waits for an empty reply.
+            if let xid = message["_x"] {
+                connection?.sendCommand(.dictionary([
+                    ("_i", .string("_siriEndpoint")),
+                    ("_t", .int(CompanionMessageType.response.rawValue)),
+                    ("_c", .dict([])),
+                    ("_x", xid),
+                ]))
+            }
+            DispatchQueue.main.async { [weak self] in self?.siriEndpoints += 1 }
 
         default:
             log.debug("Unhandled OPACK message type: \(type ?? -1)")

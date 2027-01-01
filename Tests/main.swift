@@ -156,12 +156,10 @@ precondition(!ProjectorCommand.accepted("Error: not found\nBEAM_DONE"))
 precondition(!ProjectorCommand.accepted("failed"))
 print("HDMI source order and projector HOME and MENU holds OK")
 
-precondition(SpokenAction.parse("Громче!") == .key("volumeup"))
-precondition(SpokenAction.parse("Продолжить") == .playback(true))
-precondition(SpokenAction.parse("Найди Кино") == .search("Кино"))
-precondition(SpokenAction.parse("Открой Netflix") == .app("netflix"))
-precondition(SpokenAction.parse("Эппл ТВ") == .device(.apple))
-precondition(SpokenAction.parse("фильм про паузу") == .dictate("фильм про паузу"))
+precondition(SpokenQuery.clean("Найди Кино") == "Кино")
+precondition(SpokenQuery.clean(" пауза ") == "пауза")
+precondition(SpokenQuery.clean("Переключи на Apple TV") == "Переключи на Apple TV")
+precondition(SpokenQuery.clean("Найди ") == "Найди")
 precondition(ProjectorCommand.playback.script(preferProjectivy:false).contains("keyevent 85"))
 var keyboard=StickIME()
 keyboard.receive([0xa2,1,8,10,2,8,7,18,2,8,9][...])
@@ -174,7 +172,7 @@ let imePayload=keyboard.frame("Я")
 precondition(Array(imePayload)==[21,170,1,18,8,7,16,11,26,12,8,1,18,8,8,1,16,1,26,2,208,175])
 let unicode=String(repeating:"я",count:120)
 precondition(keyboard.frame(unicode).suffix(240)==Data(unicode.utf8))
-print("Voice commands, projector media toggle and UTF-8 Android TV keyboard frames OK")
+print("Spoken queries, projector media toggle and UTF-8 Android TV keyboard frames OK")
 keyboard.receive([0xb2,1,0][...])
 precondition(keyboard.showCount==2)
 keyboard.receive([0xf2,1,2,8,31][...])
@@ -192,7 +190,9 @@ let cyrillic=ProjectorInput("Привет, мир!")!
 precondition(!cyrillic.ascii && !cyrillic.pasteScript(size:10).contains("Привет"))
 precondition(ProjectorInput("")==nil && ProjectorInput("a\0b")==nil && ProjectorInput(String(repeating:"я",count:257))==nil)
 precondition(ProjectorInput("100%s")?.ascii==false)
-precondition(ProjectorCommand.assistant.script(preferProjectivy:false).contains("VOICE_ASSIST"))
+let assistantScript=ProjectorCommand.assistant.script(preferProjectivy:false)
+precondition(assistantScript.contains("intent.action.ASSIST ") && assistantScript.contains("mCurrentFocus="))
+precondition(!assistantScript.contains("VOICE_ASSIST") && !assistantScript.contains("keyevent 231") && assistantScript.utf8.count<1024)
 print("Projector text paths, IME focus and Android TV voice packets OK")
 
 func testAPK()throws {
@@ -364,7 +364,7 @@ precondition(!suspicious.smartTubeCommand.service.contains(suspicious.query))
 let googleMocks=smartMocks.replacingOccurrences(of:"org.smarttube.stable/.SearchTagsActivity",with:"com.google.android.katniss/.search.SearchActivity")
 let google=TVSearchRequest("Привет мир")!.googleCommand
 precondition(google.input.isEmpty && google.service.utf8.count<1018)
-precondition(!google.service.contains("smarttube") && google.service.contains("--es query \"$q\""))
+precondition(google.service.contains("--activity-clear-task") && !google.service.contains("smarttube") && google.service.contains("--es query \"$q\""))
 precondition(shellReply(googleMocks+google.service,google.input)=="BEAM_GOOGLE_OPEN\n")
 precondition(shellReply(smartMocks+google.service,google.input)=="BEAM_NO_SEARCH\n")
 precondition(shellReply(googleMocks.replacingOccurrences(of:"Status: ok",with:"Error")+google.service,google.input)=="BEAM_LAUNCH_ERROR\n")
@@ -603,12 +603,30 @@ precondition(timerReply(0,166,changed:true).isEmpty)
 precondition(timerReply(0,166).contains("keyevent 223"))
 print("Sleep schedules, cancellation, movie completion, device statistics, controls and URL validation OK")
 
-precondition(SpokenAction.parse("Переключи на TV Stick") == .device(.stick))
-precondition(SpokenAction.parse("Переключи на проектор") == .device(.projector))
-precondition(SpokenAction.parse("Поставь на паузу!") == .playback(false))
-precondition(SpokenAction.parse("Найди Apple TV") == .search("Apple TV"))
-precondition(SpokenAction.parse("Введи Apple TV") == .dictate("Apple TV"))
-precondition(SpokenAction.parse("HDMI 3") == .source(3))
+func tone(_ amplitude:Double,_ seconds:Double)->Data {
+    let wave=(0..<Int(seconds*8000)).map{Int16(amplitude*sin(Double($0)*2 * .pi*400/8000))}
+    return wave.withUnsafeBytes{Data($0)}
+}
+func loudest(_ data:Data)->Int {
+    data.withUnsafeBytes{$0.bindMemory(to:Int16.self).map{Int($0.magnitude)}.max() ?? 0}
+}
+func speak(_ level:inout VoiceLevel,_ amplitude:Double,_ seconds:Double)->Int {
+    (0..<Int((seconds*10).rounded())).map{_ in loudest(level.process(tone(amplitude,0.1)))}.max() ?? 0
+}
+// Quiet speech is raised, loud speech is not clipped, and noise is not speech.
+var quietVoice=VoiceLevel()
+let quietPeak=speak(&quietVoice,500,1)
+precondition(quietPeak>5000 && quietPeak<=12001 && quietVoice.heard && !quietVoice.finished)
+var suddenVoice=VoiceLevel()
+_=speak(&suddenVoice,40,1)
+precondition(!suddenVoice.heard && !suddenVoice.finished)
+let suddenPeak=speak(&suddenVoice,30000,1)
+precondition(suddenPeak>=29000 && suddenPeak<=30001 && suddenVoice.gain==1)
+_=speak(&suddenVoice,20,1.5)
+precondition(!suddenVoice.finished)
+_=speak(&suddenVoice,20,0.7)
+precondition(suddenVoice.finished)
+precondition(tone(500,0.1).count==quietVoice.process(tone(500,0.1)).count && quietVoice.process(Data()).isEmpty)
 let ytPanel="BEAM_YT_PANEL 1:02 31:07\n"
 let ytRaw="BEAM_MEDIA 3 62000 -1 1.0 "+richTitle+" 1 com.google.android.youtube.tv"
 let ytVideo=AndroidPlayback.parse(ytPanel+ytRaw)!
@@ -621,4 +639,4 @@ precondition(AndroidPlayback.parse(ytPanel+ytDump)?.clock?.duration==1867)
 var ytLater=AndroidPlayback.parse(ytRaw)!
 ytLater.reuseDuration(title:ytVideo.title,clock:ytVideo.clock)
 precondition(ytLater.clock?.duration==1867)
-print("YouTube TV panel, session priority and voice routing OK")
+print("YouTube TV panel, session priority and Assistant speech level OK")

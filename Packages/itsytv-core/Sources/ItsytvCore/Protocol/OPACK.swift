@@ -104,13 +104,14 @@ enum OPACK {
         case .int(let n):
             if n >= 0 && n <= 39 {
                 data.append(UInt8(0x08 + n))
-            } else if n >= 0 && n <= 0xFF {
+            // Apple reads sized integers as signed: 128 in one byte would arrive as -128.
+            } else if n >= 0 && n <= 0x7F {
                 data.append(0x30)
                 data.append(UInt8(n))
-            } else if n >= 0 && n <= 0xFFFF {
+            } else if n >= 0 && n <= 0x7FFF {
                 data.append(0x31)
                 appendLE(UInt16(n), to: &data)
-            } else if n >= 0 && n <= 0xFFFF_FFFF {
+            } else if n >= 0 && n <= 0x7FFF_FFFF {
                 data.append(0x32)
                 appendLE(UInt32(n), to: &data)
             } else {

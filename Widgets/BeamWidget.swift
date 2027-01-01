@@ -227,7 +227,7 @@ struct VoiceControl:ControlWidget {
     var body:some ControlWidgetConfiguration {
         StaticControlConfiguration(kind:"BeamVoice"){
             ControlWidgetButton(action:BeamAction(.empty,"voice")){
-                Label("Голосовая команда",systemImage:"mic.fill")
+                Label("Голосовой поиск",systemImage:"mic.fill")
             }
         }.displayName("Микрофон Beam")
     }

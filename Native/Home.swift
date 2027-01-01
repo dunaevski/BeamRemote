@@ -329,8 +329,16 @@ import ItsytvCore
         widgetMedia=Task {
             defer {if lease != .invalid {UIApplication.shared.endBackgroundTask(lease)}}
             do {try await Task.sleep(nanoseconds:readPanel ? 150_000_000:600_000_000)} catch {return}
-            guard token==epoch,volumeQueue.isEmpty else{return}
-            _=await refreshPlayback(device,token,readPanel:readPanel && needsDuration)
+            // The projector has a single ADB slot. Let a running poll finish while the controls are visible.
+            if readPanel {
+                for _ in 0..<8 {
+                    guard token==epoch,!Task.isCancelled else{return}
+                    if mediaClient==nil && adb==nil && volumeQueue.isEmpty {break}
+                    do {try await Task.sleep(nanoseconds:150_000_000)} catch {return}
+                }
+            }
+            guard token==epoch,!Task.isCancelled,volumeQueue.isEmpty else{return}
+            _=await refreshPlayback(device,token,readPanel:readPanel && (needsDuration || media==nil))
         }
     }
     private func refreshPlayback(_ device:Device,_ token:Int,retry:Bool=true,readPanel:Bool=false)async->UInt64 {
@@ -666,7 +674,8 @@ import ItsytvCore
             if self.ready {self.projectorOffline=false}
             self.status=self.ready ? "Подключено":info
             if cmd.hasPrefix("volume"){self.readVolume()}
-            if self.ready,self.needsDuration,["enter","left","right"].contains(cmd),self.lastPanelRead.timeIntervalSinceNow < -1.5 {
+            if self.ready,self.d.projectorADB,self.lastPanelRead.timeIntervalSinceNow < -1.5,
+               (self.needsDuration && ["enter","left","right"].contains(cmd)) || (cmd=="enter" && self.media==nil) {
                 self.scheduleWidgetMedia(self.d,readPanel:true)
             }
             if cmd=="enter",self.ready,self.lastKeyboardRequest == .distantPast {self.checkRemoteKeyboard()}

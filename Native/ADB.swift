@@ -382,7 +382,6 @@ final class StickADB {
             }
             let query="""
             \(panel)
-            dumpsys activity service local.beam.time/.SessionTime 2>/dev/null | grep 'BEAM_TIME '
             echo "BEAM_UP $(cat /proc/uptime)"
             dumpsys window | grep mCurrentFocus=
             dumpsys media_session | grep -E '^[[:space:]]*(Sessions Stack|package=|active=|state=PlaybackState|metadata[:=])'

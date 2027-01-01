@@ -9,3 +9,6 @@ build/
 *.jks*
 *.beam
 *.log
+
+# Local device diagnostics
+BEAM_MEDIA_DIAGNOSTICS.md

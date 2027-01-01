@@ -1170,11 +1170,12 @@ private struct SleepPanel:View {
     @State private var busy=false
     @State private var status=""
     private func set(_ minutes:Int,end:Int?=nil){
+        let title=home.media
         busy=true
         Task {
             defer {busy=false}
             do {
-                try await StickADB(device).sleepTimer(minutes:minutes,end:end)
+                try await StickADB(device).sleepTimer(minutes:minutes,end:end,title:title)
                 status=end != nil ? "Режим сна в конце видео":minutes==0 ? "Таймер отменён":"Режим сна через "+String(minutes)+" мин"
             } catch {status=error.localizedDescription}
         }
@@ -1201,6 +1202,9 @@ private struct SleepPanel:View {
                 if busy {ProgressView()} else if !status.isEmpty {Text(status)}
             }.disabled(busy).navigationTitle("Таймер сна").navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+        }.task {
+            let current=try? await StickADB(device,background:true).timerStatus()
+            if !busy && status.isEmpty {status=current ?? ""}
         }.onChange(of:home.d.id){_,_ in dismiss()}
     }
 }

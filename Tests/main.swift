@@ -578,7 +578,7 @@ precondition(rich.controls==0)
 let timerID=UUID()
 precondition(RemoteTools.sleepScript(minutes:1,end:nil,token:timerID)==nil)
 precondition(RemoteTools.sleepScript(minutes:0,end:-1,token:timerID)==nil)
-func timerReply(_ minutes:Int,_ end:Int?,cancel:Bool=false)->String {
+func timerReply(_ minutes:Int,_ end:Int?,cancel:Bool=false,changed:Bool=false)->String {
     let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try! FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
     defer {try? FileManager.default.removeItem(at:dir)}
@@ -586,6 +586,7 @@ func timerReply(_ minutes:Int,_ end:Int?,cancel:Bool=false)->String {
         .replacingOccurrences(of:"/data/local/tmp",with:dir.path)
         .replacingOccurrences(of:"read up rest < /proc/uptime",with:"up=$testTime")
     let mock="""
+    BEAM_EXPECTED='\(changed ? "Other":"Название ролика, Автор")'
     testTime=1693
     sleep(){ testTime=$((testTime+\(end==nil ? 900:3))); \(cancel ? "rm -f beam-sleep.id":":"); }
     input(){ echo "$* $testTime"; }
@@ -598,5 +599,6 @@ for minutes in [15,30,60] {
     precondition(timerReply(minutes,nil)=="keyevent 223 "+String(1693+minutes*60)+"\n")
 }
 precondition(timerReply(15,nil,cancel:true).isEmpty)
+precondition(timerReply(0,166,changed:true).isEmpty)
 precondition(timerReply(0,166).contains("keyevent 223"))
 print("Sleep schedules, cancellation, movie completion, device statistics, controls and URL validation OK")

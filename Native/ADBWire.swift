@@ -763,7 +763,7 @@ enum RemoteTools {
         trap '' HUP
         cd /data/local/tmp || exit 1
         key=\#(token.uuidString)
-        current(){ [ "$(cat beam-sleep.id 2>/dev/null)" = "$key" ]; }
+        current(){ read owner rest 2>/dev/null < beam-sleep.id && [ "$owner" = "$key" ]; }
         uptime(){ read up rest < /proc/uptime; now=${up%%.*}; }
         uptime
         deadline=$((now+\#(minutes*60)))
@@ -781,7 +781,9 @@ enum RemoteTools {
                   [ "$pkg" = org.smarttube.stable ] || continue
                   echo "$state"
                   title=${line#*description=}
-                  echo "${title%% • *}"
+                  title=${title%% • *}
+                  title=${title%, null}
+                  printf '%s\n' "${title%, null}"
                   break;;
               esac
             done
@@ -789,9 +791,10 @@ enum RemoteTools {
         fi
         if [ "$total" -gt 0 ]; then
           original=$(sample | tail -n 1)
-          [ -n "$original" ] || exit 1
+          [ -n "$BEAM_EXPECTED" ] || exit 1
+          case "$original" in "$BEAM_EXPECTED"*) ;; *) exit 1;; esac
         fi
-        echo "$key" > "beam-sleep.$key" && mv -f "beam-sleep.$key" beam-sleep.id || exit 1
+        echo "$key $$ $deadline $total" > "beam-sleep.$key" && mv -f "beam-sleep.$key" beam-sleep.id || exit 1
         while current; do
           uptime
           if [ "$total" -eq 0 ]; then
@@ -800,8 +803,8 @@ enum RemoteTools {
             [ "$now" -lt "$deadline" ] || exit
             dumpsys window | grep mCurrentFocus= | grep -q 'org[.]smarttube[.]stable/' || exit
             reply=$(sample)
-            title=$(echo "$reply" | tail -n 1)
-            state=$(echo "$reply" | head -n 1)
+            title=$(printf '%s\n' "$reply" | tail -n 1)
+            state=$(printf '%s\n' "$reply" | head -n 1)
             if [ "$original" != "$title" ]; then
               [ "$near" = 1 ] && [ -n "$title" ] && break
               exit

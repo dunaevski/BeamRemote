@@ -214,7 +214,22 @@ final class StickADB {
         let reply=try await execute(script,input:input,inputTimeout:timeout)
         guard ProjectorCommand.accepted(reply) else{throw BeamError.message("Устройство не подтвердило команду. Проверьте поддержку функции и доступ ADB.")}
     }
-    func sleepTimer(minutes:Int,end:Int?=nil)async throws {
+    func timerStatus()async throws->String {
+        let reply=try await execute("""
+        cd /data/local/tmp || exit 1
+        read token pid deadline total 2>/dev/null < beam-sleep.id || exit
+        case "$pid$deadline$total" in *[!0-9]*) exit;; esac
+        kill -0 "$pid" 2>/dev/null || exit
+        read uptime rest < /proc/uptime
+        left=$((deadline-${uptime%%.*}))
+        [ "$left" -gt 0 ] || exit
+        if [ "$total" -gt 0 ]; then echo MOVIE; else echo "$left"; fi
+        """,inputTimeout:4).trimmingCharacters(in:.whitespacesAndNewlines)
+        if reply=="MOVIE" {return "Режим сна в конце видео"}
+        if let n=Int(reply),n>0,n<=3600 {return "До сна около "+String((n+59)/60)+" мин"}
+        return ""
+    }
+    func sleepTimer(minutes:Int,end:Int?=nil,title:String?=nil)async throws {
         guard projectorMode else{throw Self.invalid}
         if minutes==0 && end==nil {
             try await checked("rm -f /data/local/tmp/beam-sleep.id && echo BEAM_DONE")
@@ -223,6 +238,8 @@ final class StickADB {
         let token=UUID()
         guard let script=RemoteTools.sleepScript(minutes:minutes,end:end,token:token) else{throw Self.invalid}
         let input=Data(script.utf8)
+        let expected=Data((end==nil ? "":title ?? "").utf8)
+        guard end==nil || !expected.isEmpty else{throw Self.invalid}
         try await checked("""
         umask 077
         cd /data/local/tmp || exit 1
@@ -230,11 +247,16 @@ final class StickADB {
         trap 'rm -f "$f"' EXIT
         dd bs=1 count=\(input.count) of="$f" 2>/dev/null || exit 1
         [ "$(wc -c < "$f")" -eq \(input.count) ] || exit 1
+        if [ \(expected.count) -gt 0 ]; then
+          BEAM_EXPECTED=$(dd bs=1 count=\(expected.count) 2>/dev/null)
+          export BEAM_EXPECTED
+        fi
         sh "$f" </dev/null >/dev/null 2>&1 &
         pid=$!
         sleep 1
-        kill -0 "$pid" && [ "$(cat beam-sleep.id)" = "\(token.uuidString)" ] && echo BEAM_DONE
-        """,input:input)
+        read owner rest < beam-sleep.id
+        kill -0 "$pid" && [ "$owner" = "\(token.uuidString)" ] && echo BEAM_DONE
+        """,input:input+expected)
     }
     func openVideo(_ url:URL)async throws {
         guard let link=RemoteTools.webLink(url) else{throw BeamError.message("Нужна ссылка HTTP или HTTPS.")}

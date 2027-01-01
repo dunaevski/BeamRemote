@@ -376,3 +376,28 @@ display.textViaField=true;display.playbackRoute = .miLink
 let savedRoute=try JSONDecoder().decode(Device.self,from:JSONEncoder().encode(display))
 precondition(savedRoute.playbackRoute == .miLink && savedRoute.textViaField==true)
 print("SmartTube search, DPAD media key and projector options OK")
+
+let pausedSession="""
+    active=true
+    state=PlaybackState {state=2, position=120}
+    metadata: size=3, description=Podcast, null, null
+"""
+let runningSession="""
+    active=true
+    state=PlaybackState {state=PLAYING(3), position=0}
+    metadata: size=2, description=Море, Луна, null
+"""
+precondition(AndroidPlayback.parse(pausedSession)==AndroidPlayback(title:"Podcast",playing:false))
+precondition(AndroidPlayback.parse(pausedSession+"\n"+runningSession)==AndroidPlayback(title:"Море, Луна",playing:true))
+precondition(AndroidPlayback.parse(runningSession.replacingOccurrences(of:"active=true",with:"active=false"))==nil)
+precondition(AndroidPlayback.parse(pausedSession.replacingOccurrences(of:"Podcast",with:"null"))==nil)
+precondition(AndroidPlayback.parse("Permission Denial")==nil)
+var recentMedia=Snapshot.empty
+recentMedia.media="Episode"
+recentMedia.playing=true
+recentMedia.mediaUpdated=Date(timeIntervalSince1970:1000)
+recentMedia.updated=Date(timeIntervalSince1970:1299)
+precondition(recentMedia.fresh(at:recentMedia.updated!).media=="Episode")
+let stale=recentMedia.fresh(at:Date(timeIntervalSince1970:1300))
+precondition(stale.media==nil && stale.playing==nil && stale.device==recentMedia.device)
+print("Android playback selection and widget title expiry OK")

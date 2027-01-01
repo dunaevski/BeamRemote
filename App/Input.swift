@@ -72,7 +72,7 @@ private final class VoiceCapture:ObservableObject {
                             }
                         }
                         if let message {
-                            if !self.transcript.isEmpty {self.finish()}
+                            if !self.transcript.isEmpty && !self.recording {self.finish()}
                             else {self.fail(message)}
                         }
                     }
@@ -142,7 +142,8 @@ struct InputSheet:View {
             guard home.d.id==device,home.consoleID==console else{return}
             if panel.isSearch && !typing {
                 draft=text
-                typing=true;focused=true
+                guard text.utf8.count<=512 else{typing=true;focused=true;return}
+                submitSearch()
                 return
             }
             let action:SpokenAction=typing ? .dictate(text):.parse(text)
@@ -271,9 +272,9 @@ struct InputSheet:View {
                         Text(speech.transcript.isEmpty ? (speech.active ? (speech.recording ? "Слушаю…":"Подождите…"):"Голосовой ввод"):speech.transcript)
                             .font(.title3.weight(.medium))
                         if panel.isSearch {
-                            Text("Продиктуйте запрос. После паузы можно исправить текст, запустить поиск или ввести его в открытое поле.")
+                            Text("После паузы запрос отправится на устройство.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            Button("Ввести вручную"){speech.stop();typing=true;focused=true;speech.error=""}
+                            Button("Ввести вручную"){draft=speech.transcript;speech.stop();typing=true;focused=true;speech.error=""}
                         } else {
                             Text(home.console==nil ? "«Пауза», «громче», «открой YouTube», «найди Интерстеллар»":"«Тише», «громче», «проектор»")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)

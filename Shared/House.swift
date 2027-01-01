@@ -154,6 +154,13 @@ struct Snapshot:Codable {
     var canPlay:Bool
     var target:UUID?
     var media:String?
+    var mediaUpdated:Date?
+    var mediaExpiry:Date? {(mediaUpdated ?? updated)?.addingTimeInterval(300)}
+    func fresh(at date:Date)->Snapshot {
+        var row=self
+        if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil}
+        return row
+    }
     var playing:Bool?
     static let empty=Snapshot(id:UUID(),name:"Beam",device:"Последний пульт",status:"",shortcuts:[],sources:[],canPlay:false)
     static var shared:UserDefaults? {

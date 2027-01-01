@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WidgetKit
 import ItsytvCore
 
@@ -147,6 +148,43 @@ import ItsytvCore
         guard let last=widgetData[room.id],last.target==deviceID else{return nil}
         return last.shortcuts?.first{$0.id==id}
     }
+    // Return the intent as soon as iOS grants execution time. Keep every
+    // volume tap in order, and share a single transport during a burst.
+    private var volumeQueue=[(Device,String)]()
+    private var volumeWorker:Task<Void,Never>?
+    private var volumeLease=UIBackgroundTaskIdentifier.invalid
+    private func endVolumeLease(){
+        if volumeLease != .invalid {
+            UIApplication.shared.endBackgroundTask(volumeLease)
+            volumeLease = .invalid
+        }
+    }
+    func widgetVolume(_ device:Device,_ action:String)async {
+        volumeQueue.append((device,action))
+        if volumeWorker==nil {
+            volumeLease=UIApplication.shared.beginBackgroundTask(withName:"Beam volume"){ [weak self] in
+                Task { @MainActor in
+                    self?.volumeWorker?.cancel()
+                    self?.volumeQueue.removeAll()
+                    self?.endVolumeLease()
+                }
+            }
+            volumeWorker=Task {
+                defer {volumeWorker=nil;endVolumeLease()}
+                while !volumeQueue.isEmpty && !Task.isCancelled {
+                    let (target,key)=volumeQueue.removeFirst()
+                    guard house.rooms.contains(where:{$0.active?.id==target.id && $0.active?.host==target.host}) else{continue}
+                    do {
+                        try await widgetCommand(target,key,"none")
+                        if volumeQueue.isEmpty {scheduleWidgetMedia(target)}
+                    }
+                    catch {volumeQueue.removeAll{$0.0.id==target.id};BeamLog.add("widget: volume failed")}
+                }
+            }
+        }
+        if volumeLease == .invalid {await volumeWorker?.value}
+    }
+
     // Keep the intent alive through the network operation. Never roll a stale
     // widget back to a device which has since been replaced in its room.
     func widgetCommand(_ device:Device,_ action:String,_ value:String)async throws {
@@ -165,6 +203,7 @@ import ItsytvCore
         if device.kind == .projector {
             if action=="play" {
                 try await projectorPlayback(device)
+                scheduleWidgetMedia(device)
             } else if action=="home" && device.projectorADB {
                 try await StickADB(device).projector(.home)
             } else {
@@ -196,8 +235,11 @@ import ItsytvCore
         }
         guard d.id==device.id,ready else{throw BeamError.message("Откройте Beam и проверьте подключение.")}
         if let tile {self.launch(tile)} else {press(action)}
+        if action=="play" {scheduleWidgetMedia(device)}
         // Companion schedules the matching key-up after key-down.
-        try await Task.sleep(nanoseconds:350_000_000)
+        if action=="volumeup" || action=="volumedown" {
+            try await Task.sleep(nanoseconds:device.kind == .apple ? 150_000_000:50_000_000)
+        } else {try await Task.sleep(nanoseconds:350_000_000)}
     }
     private init(){
         let cached=UserDefaults.standard.data(forKey:"house2") ?? (try? Vault.read("house2"))
@@ -221,6 +263,57 @@ import ItsytvCore
         UserDefaults.standard.set(data,forKey:"house2")
         do {try Vault.write(data,"house2")} catch {warning=error.localizedDescription}
     }
+    private var mediaTimer:Task<Void,Never>?
+    private var mediaClient:StickADB?
+    private var mediaDate:Date?
+    // Refresh after the last tap, outside the volume queue. iOS may decline
+    // extra execution time, in which case the dated snapshot remains visible.
+    private var widgetMedia:Task<Void,Never>?
+    private func scheduleWidgetMedia(_ device:Device){
+        guard Snapshot.shared != nil,device.id==d.id,consoleID==nil,
+              device.projectorADB || device.usesADB else{return}
+        widgetMedia?.cancel()
+        let token=epoch
+        let lease=UIApplication.shared.beginBackgroundTask(withName:"Beam media"){ [weak self] in
+            Task { @MainActor in self?.widgetMedia?.cancel() }
+        }
+        guard lease != .invalid else{return}
+        widgetMedia=Task {
+            defer {UIApplication.shared.endBackgroundTask(lease)}
+            do {try await Task.sleep(nanoseconds:600_000_000)} catch {return}
+            guard token==epoch,volumeQueue.isEmpty else{return}
+            _=await refreshPlayback(device,token)
+        }
+    }
+    private func refreshPlayback(_ device:Device,_ token:Int)async->UInt64 {
+        guard mediaClient==nil,adb==nil,inputPanel==nil,consoleID==nil,
+              let client=try? StickADB(device,background:true) else{return 5}
+        mediaClient=client
+        defer {if mediaClient===client {mediaClient=nil}}
+        do {
+            let item=try await client.nowPlaying()
+            guard token==epoch,consoleID==nil,!Task.isCancelled else{return 15}
+            let changed=media != item?.title || playing != item?.playing || widgetData[room.id]?.media != item?.title
+            media=item?.title;playing=item?.playing
+            if changed || (item != nil && (mediaDate?.timeIntervalSinceNow ?? -90) < -60) {
+                mediaDate=Date()
+                snapshot(true)
+            }
+            return 15
+        } catch {return client.wasPreempted ? 5:60}
+    }
+    private func monitorPlayback(_ device:Device,_ token:Int){
+        guard Snapshot.shared != nil,device.projectorADB || device.usesADB else{return}
+        mediaTimer=Task { [weak self] in
+            var delay:UInt64=2
+            while !Task.isCancelled {
+                do {try await Task.sleep(nanoseconds:delay*1_000_000_000)} catch {return}
+                guard let self,token==self.epoch else{return}
+                delay=self.ready ? await self.refreshPlayback(device,token):15
+            }
+        }
+    }
+    private var widgetReload:Task<Void,Never>?
     func snapshot(_ online:Bool=false){
         guard let prefs=Snapshot.shared else{return}
         let list=house.rooms.compactMap { r -> Snapshot? in
@@ -236,14 +329,27 @@ import ItsytvCore
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
-                s.updated=Date();s.media=online ? media:nil;s.playing=online ? playing:nil
-            } else if let old=widgetData[r.id],old.target==device.id {s.status=old.status;s.updated=old.updated;s.media=old.media;s.playing=old.playing}
+                s.updated=Date()
+                if online && game==nil {
+                    s.media=media;s.playing=playing
+                    s.mediaUpdated=device.kind == .apple ? s.updated:mediaDate
+                }
+            } else if let old=widgetData[r.id],old.target==device.id {s.status=old.status;s.updated=old.updated;s.media=old.media;s.playing=old.playing;s.mediaUpdated=old.mediaUpdated}
             widgetData[r.id]=s
             return s
         }
         prefs.set(try? JSONEncoder().encode(list),forKey:"snapshots")
         prefs.set(room.id.uuidString,forKey:"lastRoom")
-        WidgetCenter.shared.reloadAllTimelines()
+        // Coalesce rapid volume changes so reloading the widget does not interrupt taps.
+        if !online || volumeWorker==nil {
+            WidgetCenter.shared.reloadTimelines(ofKind:"BeamRoom")
+        } else if widgetReload==nil {
+            widgetReload=Task {
+                try? await Task.sleep(nanoseconds:450_000_000)
+                WidgetCenter.shared.reloadTimelines(ofKind:"BeamRoom")
+                widgetReload=nil
+            }
+        }
     }
     func select(_ id:UUID){
         closeInput();consoleID=nil;endHold();house.select(id);connect()
@@ -252,6 +358,8 @@ import ItsytvCore
         let id=d.id;house.edit(id,op)
     }
     func disconnect(){
+        widgetMedia?.cancel();widgetMedia=nil
+        mediaTimer?.cancel();mediaTimer=nil;mediaClient?.cancel();mediaClient=nil;mediaDate=nil
         cecTask?.cancel();cecTask=nil;wakeStatus="";projectorOffline=false
         closeInput();endHold();repeatPending=false
         sourceNotice="";wakeAfterSwitch=nil;switching=UUID()
@@ -274,6 +382,7 @@ import ItsytvCore
             return
         }
         guard validIP(device.host) else{status="Укажите IP в настройках";snapshot();return}
+        monitorPlayback(device,token)
         switch device.kind {
         case .projector:
             project("list");readVolume()

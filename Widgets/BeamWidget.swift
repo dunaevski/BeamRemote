@@ -12,11 +12,17 @@ struct Provider:AppIntentTimelineProvider {
         let rooms=Snapshot.rooms
         let id=configuration.room?.id ?? Snapshot.shared?.string(forKey:"lastRoom")
         let chosen=rooms.first{$0.id.uuidString==id}
-        return Entry(date:Date(),data:chosen ?? (configuration.room == nil ? rooms.first:nil) ?? .empty)
+        let now=Date()
+        let data=chosen ?? (configuration.room == nil ? rooms.first:nil) ?? .empty
+        return Entry(date:now,data:data.fresh(at:now))
     }
     func timeline(for configuration:SelectRoom,in context:Context)async->Timeline<Entry>{
         let row=await snapshot(for:configuration,in:context)
-        return Timeline(entries:[row],policy:.after(Date().addingTimeInterval(1800)))
+        var entries=[row]
+        if let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
+            entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry)))
+        }
+        return Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(900)))
     }
 }
 struct Dashboard:View {
@@ -27,33 +33,31 @@ struct Dashboard:View {
             if family == .accessoryCircular {
                 Image(systemName:"av.remote.fill").font(.title2).accessibilityLabel(s.name)
             } else if family == .accessoryRectangular {
-                VStack(alignment:.leading){Label(s.name,systemImage:"av.remote.fill");Text(s.media ?? s.device).font(.caption).privacySensitive()}
+                VStack(alignment:.leading){Label(s.device,systemImage:"av.remote.fill").lineLimit(1);Text(s.media ?? s.name).font(.caption).privacySensitive()}
             } else {
                 VStack(alignment:.leading,spacing:6){
                     HStack {
                         Text(s.device).font(.headline).lineLimit(1)
                         Spacer(minLength:2)
-                        Button(intent:BeamAction(s,"open")){
-                            Image(systemName:"arrow.up.forward.app").frame(width:28,height:28)
-                        }.buttonStyle(.plain).accessibilityLabel("Открыть Beam")
+                        if family != .systemSmall {Text(s.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
                     }
                     if let date=s.updated {
                         Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
-                            .font(.subheadline).lineLimit(1).privacySensitive()
-                        HStack{
-                            if family != .systemSmall {Text(s.name).lineLimit(1);Spacer()}
-                            Text(date,style:.relative).lineLimit(1)
-                        }.font(.caption2).foregroundStyle(.secondary)
+                            .font(.subheadline).lineLimit(2).privacySensitive()
+                        Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     } else {Text("Через Beam").font(.caption).foregroundStyle(.secondary)}
                     if s.target != nil || Snapshot.rooms.isEmpty {
                         HStack(spacing:4){
-                            if family != .systemSmall && (s.canPlay || s.target==nil) {quick("home","house.fill","Домой")}
+                            Link(destination:s.url()){
+                                Image(systemName:"av.remote.fill").frame(maxWidth:.infinity,minHeight:32)
+                                    .background(Color.accentColor.opacity(0.16),in:Capsule())
+                            }.accessibilityLabel("Открыть пульт Beam")
                             quick("volumedown","minus","Тише")
                             if s.canPlay || s.target==nil {
                                 quick("play",s.playing.map{$0 ? "pause.fill":"play.fill"} ?? "playpause.fill","Пауза или воспроизведение")
-                            } else {quick("home","house.fill","Домой")}
+                            }
                             quick("volumeup","plus","Громче")
-                        }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                        }.buttonStyle(.plain)
                         if family == .systemLarge && s.target != nil {
                             if !s.sources.isEmpty {
                                 HStack{
@@ -73,13 +77,13 @@ struct Dashboard:View {
         }.widgetURL(family == .accessoryCircular || family == .accessoryRectangular ? s.url():nil).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
     }
     func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
-        Button(intent:BeamRemoteAction(s,cmd)){Image(systemName:icon).frame(maxWidth:.infinity,minHeight:28)}.accessibilityLabel(label)
+        Button(intent:BeamRemoteAction(s,cmd)){Image(systemName:icon).frame(maxWidth:.infinity,minHeight:32).background(.quaternary,in:Capsule())}.accessibilityLabel(label)
     }
 }
 struct RemoteWidget:Widget {
     var body:some WidgetConfiguration {
         AppIntentConfiguration(kind:"BeamRoom",intent:SelectRoom.self,provider:Provider()){entry in Dashboard(s:entry.data)}
-            .configurationDisplayName("Пульт комнаты").description("Последнее состояние и команды с открытием Beam")
+            .configurationDisplayName("Пульт комнаты").description("Выбранный пульт, воспроизведение и громкость")
             .supportedFamilies([.systemSmall,.systemMedium,.systemLarge,.accessoryCircular,.accessoryRectangular])
     }
 }

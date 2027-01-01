@@ -91,7 +91,11 @@ struct BeamRemoteAction:LiveActivityIntent {
                   let active=r.active,active.id.uuidString==target else{return .result()}
             device=active
         }
-        try await home.widgetCommand(device,action,value)
+        if action=="volumeup" || action=="volumedown" {
+            await home.widgetVolume(device,action)
+        } else {
+            try await home.widgetCommand(device,action,value)
+        }
         #endif
         return .result()
     }

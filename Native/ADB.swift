@@ -346,6 +346,11 @@ final class StickADB {
         """,inputTimeout:12)
         guard ProjectorCommand.accepted(result) else{throw BeamError.message("Удерживайте «Меню» → More settings.")}
     }
+    func nowPlaying()async throws->AndroidPlayback? {
+        // Only collect the media session fields needed by the widget.
+        let reply=try await execute("dumpsys media_session | grep -E '^[[:space:]]*(active=|state=|metadata:)'",inputTimeout:4)
+        return AndroidPlayback.parse(reply)
+    }
     func search(_ request:TVSearchRequest,smartTube:Bool=false)async throws {
         if projectorMode && !smartTube {
             let command=request.googleCommand

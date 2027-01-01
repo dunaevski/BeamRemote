@@ -417,7 +417,38 @@ final class APKFile:Identifiable {
     }
 }
 
-// Both values travel on stdin. The shell source contains only fixed package names and actions.
+struct AndroidPlayback:Equatable {
+    let title:String
+    let playing:Bool
+    static func parse(_ reply:String)->AndroidPlayback? {
+        var active=true,playing:Bool?,paused:AndroidPlayback?
+        for line in reply.components(separatedBy:.newlines) {
+            let field=line.trimmingCharacters(in:.whitespaces)
+            if field.hasPrefix("active=") {
+                active = !field.hasPrefix("active=false")
+                playing=nil
+            } else if field.hasPrefix("state=") {
+                playing=nil
+                guard active,let start=field.range(of:"{state=") else{continue}
+                let state=field[start.upperBound...].prefix(while:{$0 != "," && $0 != " "})
+                if state=="3" || state.hasPrefix("PLAYING") {playing=true}
+                if state=="2" || state.hasPrefix("PAUSED") {playing=false}
+            } else if field.hasPrefix("metadata"),let running=playing {
+                playing=nil
+                guard let start=field.range(of:"description=") else{continue}
+                let parts=field[start.upperBound...].components(separatedBy:", ")
+                let names=parts.filter{!$0.isEmpty && $0 != "null"}
+                let title=names.joined(separator:", ")
+                guard !title.isEmpty else{continue}
+                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running)
+                if running {return item}
+                if paused==nil {paused=item}
+            }
+        }
+        return paused
+    }
+}
+
 struct TVSearchRequest {
     let query:String
     let input:Data

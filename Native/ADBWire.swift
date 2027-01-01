@@ -302,14 +302,15 @@ struct StickIME {
 }
 
 enum SpokenAction:Equatable {
-    case key(String),source(Int),app(String),dictate(String)
+    case key(String),source(Int),device(Kind),app(String),dictate(String),search(String),playback(Bool)
     static func parse(_ raw:String)->SpokenAction {
         let clean=raw.trimmingCharacters(in:.whitespacesAndNewlines.union(.punctuationCharacters))
         let phrase=clean.lowercased().replacingOccurrences(of:"ё",with:"е")
         switch phrase {
-        case "пауза","продолжить","продолжи","старт","воспроизведение","стоп":return .key("play")
-        case "громче","погромче","прибавь звук":return .key("volumeup")
-        case "тише","потише","убавь звук":return .key("volumedown")
+        case "пауза","поставь на паузу","поставить на паузу","останови","стоп":return .playback(false)
+        case "продолжить","продолжи","старт","воспроизведение","продолжи воспроизведение":return .playback(true)
+        case "громче","погромче","прибавь звук","сделай громче","прибавь громкость":return .key("volumeup")
+        case "тише","потише","убавь звук","сделай тише","убавь громкость":return .key("volumedown")
         case "назад","вернись":return .key("back")
         case "домой","главный экран":return .key("home")
         case "вверх":return .key("up")
@@ -317,16 +318,27 @@ enum SpokenAction:Equatable {
         case "влево":return .key("left")
         case "вправо":return .key("right")
         case "окей","ок","выбрать":return .key("enter")
-        case "проектор","на проектор":return .source(0)
-        case "стик","тв стик","hdmi 1":return .source(1)
-        case "свич","switch","nintendo switch","hdmi 2":return .source(2)
-        case "apple tv","эпл тв","эппл тв","hdmi 3":return .source(3)
+        case "hdmi 1","hdmi один":return .source(1)
+        case "hdmi 2","hdmi два":return .source(2)
+        case "hdmi 3","hdmi три":return .source(3)
         default:
+            for prefix in ["найди ","поищи ","поиск "] where phrase.hasPrefix(prefix) {
+                return .search(String(clean.dropFirst(prefix.count)))
+            }
+            if phrase.hasPrefix("введи ") {return .dictate(String(clean.dropFirst(6)))}
+            var target=phrase
+            for prefix in ["переключи на ","переключись на ","выбери ","на "] where target.hasPrefix(prefix) {
+                target=String(target.dropFirst(prefix.count));break
+            }
+            switch target {
+            case "проектор":return .device(.projector)
+            case "стик","тв стик","tv stick","тв stick":return .device(.stick)
+            case "свич","switch","nintendo switch":return .device(.console)
+            case "apple tv","эпл тв","эппл тв","эппл ти ви","apple тиви":return .device(.apple)
+            default:break
+            }
             for prefix in ["открой ","запусти "] where phrase.hasPrefix(prefix) {
                 return .app(String(phrase.dropFirst(prefix.count)))
-            }
-            for prefix in ["найди ","введи "] where phrase.hasPrefix(prefix) {
-                return .dictate(String(clean.dropFirst(prefix.count)))
             }
             return .dictate(raw)
         }
@@ -503,6 +515,7 @@ struct AndroidPlayback:Equatable {
     var clock:PlaybackClock?
     var smartTube=false
     var controls=0
+    var youtube=false
     static func panelQuery(file:String,size:Int)->String {
         """
         umask 077
@@ -521,30 +534,47 @@ struct AndroidPlayback:Equatable {
         return parts.reduce(0){$0*60+(Double($1) ?? 0)}
     }
     mutating func reuseDuration(title previous:String?,clock old:PlaybackClock?) {
-        guard smartTube,title==previous,title != "Плеер не передал название",
+        guard smartTube || youtube,title==previous,title != "Плеер не передал название",
               let clock,clock.duration==nil,let duration=old?.duration,
               let elapsed=clock.elapsed,elapsed<=duration else{return}
         self.clock=PlaybackClock(elapsed:elapsed,duration:duration,rate:clock.rate,stamp:clock.stamp)
     }
     static func parse(_ reply:String)->AndroidPlayback? {
+        guard var item=parseStick(reply) else{return nil}
+        guard item.youtube,item.clock?.duration==nil,let clock=item.clock,let elapsed=clock.elapsed,
+              let line=reply.split(whereSeparator:{$0.isNewline}).first(where:{$0.hasPrefix("BEAM_YT_PANEL ")}) else{return item}
+        let parts=line.split(separator:" ")
+        guard parts.count==3,let position=panelSeconds(parts[1]),let total=panelSeconds(parts[2]),
+              total>0,position<=total,elapsed<=total,abs(position-elapsed)<=8 else{return item}
+        item.clock=PlaybackClock(elapsed:elapsed,duration:total,rate:clock.rate,stamp:clock.stamp)
+        return item
+    }
+    private static func parseStick(_ reply:String)->AndroidPlayback? {
         var rich:AndroidPlayback?
         for line in reply.split(whereSeparator:{$0.isNewline}) where line.hasPrefix("BEAM_MEDIA ") {
             let fields=line.split(separator:" ")
-            guard (6...7).contains(fields.count),fields[1]=="2" || fields[1]=="3",
+            guard (6...8).contains(fields.count),fields[1]=="2" || fields[1]=="3",
                   let data=Data(base64Encoded:String(fields[5])),let title=String(data:data,encoding:.utf8),!title.isEmpty else{continue}
             let running=fields[1]=="3"
             let clock=PlaybackClock(elapsed:Double(fields[2]).map{$0/1000},duration:Double(fields[3]).map{$0/1000},
                                     rate:running ? Double(fields[4]) ?? 1:0)
-            let flags=fields.count==7 && title.count<=160 ? Int(fields[6]) ?? 0:0
-            let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,controls:flags)
+            let flags=fields.count>=7 && title.count<=160 ? Int(fields[6]) ?? 0:0
+            let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,controls:flags,youtube:fields.count==8 && fields[7]=="com.google.android.youtube.tv")
             if running {return item}
             if rich==nil {rich=item}
         }
         var clock:PlaybackClock?
+        var youtube=false,uptime:Double?
         var active=true,playing:Bool?,paused:AndroidPlayback?
         for line in reply.components(separatedBy:.newlines) {
             let field=line.trimmingCharacters(in:.whitespaces)
-            if field.hasPrefix("active=") {
+            if field.hasPrefix("Sessions Stack") {break}
+            if field.hasPrefix("BEAM_UP ") {
+                uptime=field.split(separator:" ").dropFirst().first.flatMap{Double($0)}
+            } else if field.hasPrefix("package=") {
+                youtube=field=="package=com.google.android.youtube.tv"
+                active=true;playing=nil
+            } else if field.hasPrefix("active=") {
                 active = !field.hasPrefix("active=false")
                 playing=nil
             } else if field.hasPrefix("state=") {
@@ -557,8 +587,12 @@ struct AndroidPlayback:Equatable {
                     guard let pos=field.range(of:key) else{return nil}
                     return Double(field[pos.upperBound...].prefix(while:{"0123456789.-".contains($0)}))
                 }
-                clock=PlaybackClock(elapsed:number("position=").map{$0/1000},duration:nil,
-                                    rate:playing==true ? number("speed=") ?? 1:0)
+                let rate=playing==true ? number("speed=") ?? 1:0
+                var elapsed=number("position=").map{$0/1000}
+                if youtube,let initial=elapsed,initial>=0,let uptime,let stamp=number("updated="),stamp>0 {
+                    elapsed=initial+max(0,uptime-stamp/1000)*rate
+                }
+                clock=PlaybackClock(elapsed:elapsed,duration:nil,rate:rate)
             } else if field.hasPrefix("metadata"),let running=playing {
                 playing=nil
                 guard let start=field.range(of:"description=") else{continue}
@@ -566,7 +600,7 @@ struct AndroidPlayback:Equatable {
                 let names=parts.filter{!$0.isEmpty && $0 != "null"}
                 let title=names.joined(separator:", ")
                 guard !title.isEmpty else{continue}
-                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock)
+                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,youtube:youtube)
                 if running {return item}
                 if paused==nil {paused=item}
             }

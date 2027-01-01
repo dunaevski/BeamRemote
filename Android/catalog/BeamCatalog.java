@@ -95,7 +95,26 @@ public final class BeamCatalog {
         }
         return null;
     }
-    private static void panelTime() {
+    // YouTube TV often renders its controls in a WebView. Accept only a paired
+    // timeline or the player's named labels, never unrelated thumbnail times.
+    private static final java.util.regex.Pattern PAIR=java.util.regex.Pattern.compile(
+        "^([0-9]{1,3}:[0-5][0-9](?::[0-5][0-9])?)\\s*/\\s*([0-9]{1,3}:[0-5][0-9](?::[0-5][0-9])?)$");
+    private static String youtubePair(AccessibilityNodeInfo node,int depth,int[] budget) {
+        if(node==null || depth>16 || budget[0]--<=0 || node.isPassword())return null;
+        if(node.isVisibleToUser()){
+            for(CharSequence raw:new CharSequence[]{node.getText(),node.getContentDescription()}){
+                if(raw==null || raw.length()>32)continue;
+                java.util.regex.Matcher m=PAIR.matcher(raw.toString().trim());
+                if(m.matches())return m.group(1)+" "+m.group(2);
+            }
+        }
+        for(int i=0;i<node.getChildCount() && budget[0]>0;i++){
+            String value=youtubePair(node.getChild(i),depth+1,budget);
+            if(value!=null)return value;
+        }
+        return null;
+    }
+    private static void panelTime(boolean youtube) {
         HandlerThread worker=new HandlerThread("BeamTime");
         worker.start();
         UiAutomation ui=null;
@@ -113,11 +132,18 @@ public final class BeamCatalog {
                 if(i>0)android.os.SystemClock.sleep(120);
                 AccessibilityNodeInfo root=ui.getRootInActiveWindow();
                 if(root==null)continue;
-                String pkg="org.smarttube.stable";
+                String pkg=youtube ? "com.google.android.youtube.tv":"org.smarttube.stable";
                 if(!pkg.equals(String.valueOf(root.getPackageName())))return;
                 String total=timeLabel(root,pkg,"total_time");
-                if(total==null)continue;
                 String current=timeLabel(root,pkg,"current_time");
+                if(youtube){
+                    if(total==null)total=timeLabel(root,pkg,"time_bar_duration");
+                    if(current==null)current=timeLabel(root,pkg,"time_bar_current_time");
+                    String pair=current!=null && total!=null ? current+" "+total:youtubePair(root,0,new int[]{100});
+                    if(pair!=null)System.out.println("BEAM_YT_PANEL "+pair);
+                    return;
+                }
+                if(total==null)continue;
                 System.out.println("BEAM_PANEL "+(current==null ? "-":current)+" "+total);
                 return;
             }
@@ -164,7 +190,7 @@ public final class BeamCatalog {
                 System.out.println("BEAM_DONE");
                 return;
             }
-            System.out.println("BEAM_MEDIA "+state.getState()+" "+position+" "+duration+" "+speed+" "+encoded+" "+((seek?1:0)+(rate?2:0)));
+            System.out.println("BEAM_MEDIA "+state.getState()+" "+position+" "+duration+" "+speed+" "+encoded+" "+((seek?1:0)+(rate?2:0))+" "+controller.getPackageName());
         }
     }
     public static void main(String[] args)throws Exception {
@@ -174,12 +200,13 @@ public final class BeamCatalog {
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
         system=context;
         if(args.length==1 && args[0].equals("panel")){
-            panelTime();
+            panelTime(false);
             System.out.flush();
             return;
         }
-        if((args.length==1 && args[0].equals("media")) || (args.length==3 && (args[0].equals("seek") || args[0].equals("rate")))){
+        if((args.length==1 && (args[0].equals("media") || args[0].equals("youtube"))) || (args.length==3 && (args[0].equals("seek") || args[0].equals("rate")))){
             try {playback(context,args);} catch(Exception unavailable) { /* dumpsys fallback */ }
+            if(args[0].equals("youtube"))panelTime(true);
             System.out.flush();
             return;
         }

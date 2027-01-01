@@ -36,6 +36,9 @@ import ItsytvCore
     @Published var current=""
     @Published var nearby=[String:String]()
     @Published var ready=false
+    @Published private(set) var stickConnecting=false
+    private var stickTimeout:Task<Void,Never>?
+    @Published private(set) var waitingForVolume=false
     @Published var appleDevices=[AppleTVDevice]()
     @Published var applePairing=false
     @Published var showLibrary=false
@@ -45,6 +48,26 @@ import ItsytvCore
     private var stickKeyboard=StickKeyboardGate()
     private var keyboardProbe:Task<Void,Never>?
     private var textClient:StickADB?
+    private var warmInput:StickADB?
+    private var warmExpiry:Task<Void,Never>?
+    func prepareTyping(){
+        guard d.projectorADB,inputPanel == .keyboard,textClient==nil else{return}
+        if warmInput?.wasPreempted==true {releaseTyping()}
+        if warmInput==nil {
+            keyboardProbe?.cancel()
+            warmInput=try? StickADB(d,background:true)
+            warmInput?.prepareHold()
+        }
+        warmExpiry?.cancel()
+        warmExpiry=Task {
+            do {try await Task.sleep(nanoseconds:6_000_000_000)} catch {return}
+            releaseTyping()
+        }
+    }
+    func releaseTyping(){
+        warmExpiry?.cancel();warmExpiry=nil
+        warmInput?.cancel();warmInput=nil
+    }
     private var lastKeyboardRequest=Date.distantPast
     private func requestKeyboard(){
         guard d.kind.automaticKeyboard,consoleID==nil,inputPanel==nil,Date().timeIntervalSince(lastKeyboardRequest)>1 else{return}
@@ -52,6 +75,7 @@ import ItsytvCore
         keyboardRequest=UUID()
     }
     func closeInput(){
+        releaseTyping()
         stickKeyboard=StickKeyboardGate()
         if inputPanel != nil {lastKeyboardRequest=Date();inputPanel=nil}
         textClient?.cancel();textClient=nil
@@ -377,18 +401,18 @@ import ItsytvCore
                 guard token==epoch,!Task.isCancelled else{return 15}
                 return await refreshPlayback(device,token,retry:false)
             }
-            if device.projectorADB {
+            if device.projectorADB || device.usesADB {
                 if let lastTube,lastTube.device==device.id,lastTube.host==device.host {
                     item?.reuseDuration(title:lastTube.title,clock:lastTube.clock)
                 }
                 lastTube=nil
-                if let item,item.smartTube,let clock=item.clock,clock.duration != nil {
+                if let item,item.smartTube || item.youtube,let clock=item.clock,clock.duration != nil {
                     lastTube=(device.id,device.host,item.title,clock)
                 }
             }
             smartTubePlaying=item?.smartTube==true
             mediaControls=item?.controls ?? 0
-            needsDuration=item?.smartTube==true && item?.clock?.duration==nil
+            needsDuration=(item?.smartTube==true || item?.youtube==true) && item?.clock?.duration==nil
             let capture=needsDuration && (item?.title != media || (playing != item?.playing && lastPanelRead.timeIntervalSinceNow < -3))
             let message:String?=device.projectorADB && item==nil ? "Ничего не воспроизводится":nil
             let statusChanged=projectorMediaStatus != message
@@ -429,7 +453,7 @@ import ItsytvCore
             while !Task.isCancelled {
                 do {try await Task.sleep(nanoseconds:delay*1_000_000_000)} catch {return}
                 guard let self,token==self.epoch else{return}
-                delay=self.ready ? await self.refreshPlayback(device,token):15
+                delay=self.ready ? await self.refreshPlayback(device,token):2
             }
         }
     }
@@ -507,6 +531,7 @@ import ItsytvCore
                 }
                 if !Task.isCancelled,epoch==token,Date()>=manualSourceUntil,wakeStatus.isEmpty,inputPanel==nil,!projectorBusy,
                    let port,room.projector(for:d)?.id==p.id {
+                    if port>0 && sourceNotice.hasPrefix("HDMI "+String(port)+" ·") {sourceNotice=""}
                     let target=room.remote(for:p,input:port)
                     let remote=target.kind == .console ? p.id:target.id
                     let game=target.kind == .console ? target.id:nil
@@ -531,6 +556,7 @@ import ItsytvCore
         let id=d.id;house.edit(id,op)
     }
     func disconnect(){
+        stickTimeout?.cancel();stickConnecting=false;waitingForVolume=false
         finalRefresh?.cancel();finalRefresh=nil
         mediaControls=0;smartTubePlaying=false
         widgetMedia?.cancel();widgetMedia=nil
@@ -581,9 +607,29 @@ import ItsytvCore
                 }
                 self.snapshot(true)
             }
+            stickConnecting=true
+            stickTimeout=Task {
+                do {try await Task.sleep(nanoseconds:12_000_000_000)} catch {return}
+                guard token==epoch,!ready,stickConnecting else{return}
+                stickConnecting=false
+                status="Стик не ответил. Проверьте питание и Wi-Fi."
+            }
             Stick.shared.start(device.host,pair){[weak self] info in
                 guard let self,token==self.epoch else{return}
-                self.status=info;self.ready=Stick.shared.connected(device.host);self.snapshot(self.ready)
+                let wasReady=self.ready
+                self.status=info;self.ready=Stick.shared.connected(device.host)
+                self.stickConnecting=info=="Код принят · подключение…"
+                if self.ready && !wasReady {
+                    self.scheduleWidgetMedia(device)
+                    if self.volume.isEmpty {
+                        self.waitingForVolume=true
+                        Task {
+                            try? await Task.sleep(nanoseconds:4_000_000_000)
+                            if self.epoch==token {self.waitingForVolume=false}
+                        }
+                    }
+                }
+                self.snapshot(self.ready)
             }
             if device.usesADB {loadADB()}
             else if (try? Vault.read(device.id.uuidString)) != nil {helper("list")}
@@ -809,8 +855,8 @@ import ItsytvCore
         }
         return Task {
             guard switching==request else{return}
-            if item.input==3 && p.projectorADB {
-                if item.kind == .apple {
+            if p.projectorADB {
+                if item.kind == .apple && item.input==3 {
                     // Let the HDMI source wake before the projector negotiates the signal.
                     for _ in 0..<12 {
                         if wakeAfterSwitch==nil {break}
@@ -820,9 +866,13 @@ import ItsytvCore
                     try? await Task.sleep(nanoseconds:400_000_000)
                     guard switching==request else{return}
                 }
-                let ok=await adbProjector(p,.hdmi3)
+                if let client=try? StickADB(p,background:true),let port=try? await client.activeInput(),port==item.input {return}
                 guard switching==request else{return}
-                if ok {return}
+                if item.input==3 {
+                    let ok=await adbProjector(p,.hdmi3)
+                    guard switching==request else{return}
+                    if ok {return}
+                }
             }
             let info:String=await withCheckedContinuation{continuation in
                 Xiaomi.shared.request(p.host,"hdmi"+String(item.input),false){response,_ in
@@ -833,8 +883,16 @@ import ItsytvCore
             if item.input==3 {
                 let ok=await ProjectorKey.send(245,host:p.host,hold:false)
                 guard switching==request,!ok else{return}
-                sourceNotice=p.projectorADB ? "HDMI 3 · "+projectorError : "HDMI 3 · "+info+". Откройте настройки проектора и подключите ADB."
-            } else {sourceNotice="HDMI "+String(item.input)+" · "+info}
+            }
+            if p.projectorADB {
+                try? await Task.sleep(nanoseconds:550_000_000)
+                guard switching==request else{return}
+                if let client=try? StickADB(p,background:true),let port=try? await client.activeInput(),port==item.input {return}
+            }
+            guard switching==request,d.id==remoteID else{return}
+            sourceNotice="HDMI "+String(item.input)+" · "+p.name+" не подтвердил переключение входа. Пульт "+item.name+" выбран."
+            try? await Task.sleep(nanoseconds:6_000_000_000)
+            if switching==request,sourceNotice.hasPrefix("HDMI ") {sourceNotice=""}
         }
     }
     private func adbProjector(_ device:Device,_ command:ProjectorCommand,prepared:StickADB?=nil) async -> Bool {
@@ -1004,6 +1062,10 @@ import ItsytvCore
         case .stick:
             stickKeyboard.command(cmd)
             if !Stick.shared.send(cmd,d.host){status="Подключите стик";ready=false}
+            else if d.usesADB && ["enter","left","right","play"].contains(cmd) &&
+                (cmd=="play" || (needsDuration && lastPanelRead.timeIntervalSinceNow < -1.5)) {
+                scheduleWidgetMedia(d,readPanel:needsDuration)
+            }
         case .apple:
 
             if ready,let button=buttons[cmd]{
@@ -1113,7 +1175,7 @@ extension Home {
             // Reuse the same target without resetting it on retries.
             for delay in [1200,900,1400] {
                 try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
-                guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
+                guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
                 guard ready else{throw BeamError.message("Apple TV отключился.")}
                 tv.updateRemoteText(request.query)
                 if tv.keyboardFocused {break}
@@ -1121,7 +1183,7 @@ extension Home {
         } else if device.kind == .ya {
             try await typeText(request.query)
             try await Task.sleep(nanoseconds:350_000_000)
-            guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
+            guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
             press("enter")
         } else {
             if device.kind == .stick,ready {
@@ -1134,11 +1196,11 @@ extension Home {
                 }
                 for _ in 0..<20 {
                     try await Task.sleep(nanoseconds:150_000_000)
-                    guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
+                    guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
                     if Stick.shared.keyboardRevision != previous {
                         try await typeText(request.query)
                         try await Task.sleep(nanoseconds:400_000_000)
-                        guard token==epoch,inputPanel == .search || inputPanel == .keyboard else{throw CancellationError()}
+                        guard token==epoch,inputPanel == .search || inputPanel == .keyboard || inputPanel == .voice else{throw CancellationError()}
                         _=Stick.shared.send("submit",device.host)
                         return
                     }
@@ -1190,9 +1252,23 @@ extension Home {
             guard Stick.shared.typeText(text,device.host) else{throw BeamError.message("Подключите пульт стика.")}
         case .projector:
             guard device.projectorADB else{throw BeamError.message("Включите ADB в параметрах проектора.")}
-            let client=try StickADB(device)
+            let start=Date()
+            let prepared=warmInput
+            warmInput=nil;warmExpiry?.cancel()
+            let client:StickADB
+            if let prepared,!prepared.wasPreempted,await prepared.preparedForInput() {
+                client=prepared
+                BeamLog.add("input: warm connection")
+            } else {
+                prepared?.cancel()
+                client=try StickADB(device)
+            }
+            guard !Task.isCancelled,d.id==device.id else{client.cancel();throw CancellationError()}
             textClient?.cancel();textClient=client
-            defer {if textClient===client {textClient=nil}}
+            defer {
+                if textClient===client {textClient=nil}
+                BeamLog.add("input: total ms "+String(Int(Date().timeIntervalSince(start)*1000)))
+            }
             try await client.typeText(text)
         case .ya:
             guard let code=try Vault.read(device.id.uuidString) else{throw BeamError.message("Подключите Beam TV 3.0.")}
@@ -1202,6 +1278,16 @@ extension Home {
     }
     func spoken(_ action:SpokenAction)throws {
         switch action {
+        case .device(let kind):
+            let options=room.devices.filter{$0.kind==kind}
+            let projector=room.projector(for:d)
+            let linked=options.filter{kind == .projector ? $0.id==projector?.id:$0.receiver==projector?.id}
+            guard let item=linked.count==1 ? linked.first:(options.count==1 ? options.first:nil) else{
+                throw BeamError.message("Выберите устройство в этой комнате вручную.")
+            }
+            activate(item)
+        case .playback(let shouldPlay):
+            if playing != shouldPlay {try spoken(.key("play"))}
         case .key(let key):
             guard console==nil || key.hasPrefix("volume") else{throw BeamError.message("Для Switch доступны громкость и выбор входа.")}
             guard ready || d.kind == .projector else{throw BeamError.message("Подождите подключения пульта.")}
@@ -1217,7 +1303,7 @@ extension Home {
                 throw BeamError.message("Приложение не найдено. Назовите его как в списке.")
             }
             launch(item)
-        case .dictate:break
+        case .dictate,.search:throw BeamError.message("Для поиска выберите пульт медиаплеера.")
         }
     }
 }

@@ -78,6 +78,16 @@ final class StickADB {
         guard projectorMode,handshake==nil else{return}
         handshake=Task {try await self.open("beam.adb.hold")}
     }
+    func preparedForInput()async->Bool {
+        guard let handshake else{return false}
+        let timeout=Task { [weak self] in
+            do {try await Task.sleep(nanoseconds:750_000_000)} catch {return}
+            if !Task.isCancelled {self?.cancel()}
+        }
+        defer {timeout.cancel()}
+        do {try await handshake.value;return !lock.withLock{stopped}}
+        catch {return false}
+    }
     func cancel(){
         lock.withLock{stopped=true}
         connection.cancel()
@@ -499,7 +509,7 @@ final class StickADB {
             guard reply.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("BEAM_END") else{throw Self.invalid}
             return AndroidPlayback.parseProjector(reply)
         }
-        let dump="dumpsys media_session | grep -E '^[[:space:]]*(active=|state=|metadata[:=])'"
+        let dump="echo BEAM_UP $(cat /proc/uptime); dumpsys media_session | grep -E '^[[:space:]]*(Sessions Stack|package=|active=|state=|metadata[:=])'"
         guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
               let data=try? Data(contentsOf:url),data.count<65536 else{
             return AndroidPlayback.parse(try await execute(dump,inputTimeout:4))
@@ -510,7 +520,9 @@ final class StickADB {
         trap 'rm -f \(file)' EXIT
         dd bs=1 count=\(data.count) of=\(file) 2>/dev/null && chmod 400 \(file)
         if [ "$(wc -c < \(file))" -eq \(data.count) ]; then
-          CLASSPATH=\(file) app_process /system/bin BeamCatalog media 2>/dev/null
+          mode=media
+          if [ \(readPanel ? 1:0) = 1 ] && dumpsys window | grep mCurrentFocus= | grep -q 'com[.]google[.]android[.]youtube[.]tv/'; then mode=youtube; fi
+          CLASSPATH=\(file) app_process /system/bin BeamCatalog "$mode" 2>/dev/null
         fi
         \(dump)
         """

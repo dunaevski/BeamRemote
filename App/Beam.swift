@@ -180,9 +180,16 @@ struct Console:View {
                         if !home.showWakeButton && !home.sourceNotice.isEmpty {sourceMessage}
                         if let console=home.console {
                             gameSession(console)
-                        } else if home.projectorWaiting {
+                        } else if home.projectorWaiting || home.stickConnecting {
                             RemoteSkeleton(sections:home.d.sections.filter{!home.d.disabled.contains($0)},
                                            padHeight:min(320,max(178,geo.size.height-380)))
+                        } else if home.d.kind == .stick && !home.ready {
+                            ContentUnavailableView {
+                                Label("Стик не подключён",systemImage:"wifi.slash")
+                            } description:{Text(home.status)} actions:{
+                                Button("Повторить подключение"){home.connect()}
+                                Button("Параметры стика"){settings=true}
+                            }.frame(minHeight:max(240,geo.size.height-30))
                         } else if home.showWakeButton {
                             wakeButton.frame(maxWidth:.infinity,minHeight:max(240,geo.size.height-30))
                         } else if home.projectorOffline && home.d.kind == .projector {
@@ -323,7 +330,7 @@ struct Console:View {
     private var sourceMessage:some View {
         HStack(alignment:.top){
             VStack(alignment:.leading,spacing:6){
-                Text(home.sourceNotice.hasPrefix("Пульт проектора") ? home.sourceNotice:"Не удалось выполнить команду проектора.").font(.footnote).fixedSize(horizontal:false,vertical:true)
+                Text(home.sourceNotice).font(.footnote).fixedSize(horizontal:false,vertical:true)
             }
             Spacer()
             Button{home.sourceNotice=""}label:{Image(systemName:"xmark.circle.fill").frame(width:36,height:36)}
@@ -368,8 +375,8 @@ struct Console:View {
                     }.frame(maxWidth:.infinity).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
                 VStack(spacing:3) {
-                    if home.projectorWaiting {
-                        Text(home.wakeStatus.isEmpty ? "Подключаюсь к проектору…":home.wakeStatus)
+                    if home.projectorWaiting || home.stickConnecting {
+                        Text(home.stickConnecting ? "Подключаюсь к стику…":(home.wakeStatus.isEmpty ? "Подключаюсь к проектору…":home.wakeStatus))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     } else if home.console==nil && !home.ready && home.loading {
                         BeamSkeleton().frame(width:104,height:10).padding(.vertical,2)
@@ -390,7 +397,7 @@ struct Console:View {
             if home.console != nil {
                 Button{home.openPanel(.voice)}label:{Image(systemName:"mic.fill").frame(width:44,height:44)}
                     .accessibilityLabel("Голосовая команда")
-            } else if home.projectorWaiting {
+            } else if home.projectorWaiting || home.stickConnecting {
                 BeamSkeleton(radius:18).frame(width:36,height:36).padding(4)
             } else if home.showWakeButton {
                 Color.clear.frame(width:44,height:44)
@@ -526,7 +533,11 @@ struct Console:View {
         HStack{
             keyButton("volumedown","minus","Тише")
             VStack(spacing:2){
-                Text(home.volume.isEmpty ? "Громкость":"Громкость · "+home.volume).font(.subheadline.weight(.semibold))
+                if home.waitingForVolume && home.volume.isEmpty {
+                    BeamSkeleton().frame(width:110,height:14).accessibilityLabel("Загрузка громкости")
+                } else {
+                    Text(home.volume.isEmpty ? "Громкость":"Громкость · "+home.volume).font(.subheadline.weight(.semibold))
+                }
                 Text(home.d.name).font(.caption).foregroundStyle(.secondary)
             }.layoutPriority(1)
             keyButton("volumeup","plus","Громче")
@@ -590,7 +601,7 @@ struct Console:View {
         #endif
     }
     private var strip:some View {
-        let waiting=home.loading && home.visibleTiles.isEmpty
+        let waiting=home.loading && (home.visibleTiles.isEmpty || (home.d.kind == .stick && home.apps.isEmpty))
         return VStack(alignment:.leading,spacing:4){
             HStack(spacing:16){
                 Text("Приложения").font(.headline)
@@ -616,7 +627,7 @@ struct Console:View {
             ScrollView(.horizontal,showsIndicators:false){
                 LazyHStack(spacing:12){
                     if waiting {AppStripSkeleton()} else if home.loading {BeamSkeleton(radius:15).frame(width:69,height:69)}
-                    ForEach(home.visibleTiles){tile in
+                    ForEach(waiting ? []:home.visibleTiles){tile in
                         Button {home.launch(tile)} label:{
                             AppArt(device:home.d,tile:tile,width:69)
                         }.buttonStyle(.plain).accessibilityLabel(tile.name)

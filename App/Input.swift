@@ -140,13 +140,21 @@ struct InputSheet:View {
         let device=home.d.id,console=home.consoleID
         speech.start{text in
             guard home.d.id==device,home.consoleID==console else{return}
-            if panel.isSearch && !typing {
-                draft=text
-                guard text.utf8.count<=512 else{typing=true;focused=true;return}
-                submitSearch()
-                return
+            let action:SpokenAction=typing || panel == .smartTube ? .dictate(text):.parse(text)
+            if !typing,console==nil {
+                let query:String?
+                switch action {
+                case .search(let value):query=value
+                case .dictate(let value) where panel.isSearch && !text.lowercased().hasPrefix("введи "):query=value
+                default:query=nil
+                }
+                if let query {
+                    draft=query
+                    guard query.utf8.count<=512 else{typing=true;focused=true;return}
+                    submitSearch()
+                    return
+                }
             }
-            let action:SpokenAction=typing ? .dictate(text):.parse(text)
             if case .dictate(let value)=action {
                 guard console==nil else{error="Скажите «тише», «громче» или «проектор».";return}
                 draft += (draft.isEmpty ? "":" ")+value
@@ -260,7 +268,7 @@ struct InputSheet:View {
                         let issue=error.isEmpty ? speech.error:error
                         Text(tooLong ? "Сократите текст до 512 байт.":(issue.isEmpty ? hint:issue))
                             .font(.footnote).foregroundStyle(tooLong || !issue.isEmpty ? Color.red:Color.secondary)
-                    } else if panel.isSearch && sending {
+                    } else if sending {
                         ProgressView("Открываю поиск…")
                         Text(draft).font(.headline)
                     } else {
@@ -272,7 +280,7 @@ struct InputSheet:View {
                         Text(speech.transcript.isEmpty ? (speech.active ? (speech.recording ? "Слушаю…":"Подождите…"):"Голосовой ввод"):speech.transcript)
                             .font(.title3.weight(.medium))
                         if panel.isSearch {
-                            Text("После паузы запрос отправится на устройство.")
+                            Text(panel == .smartTube ? "Назовите запрос для SmartTube.":"Скажите «пауза», «громче», «переключи на Apple TV» или назовите запрос.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             Button("Ввести вручную"){draft=speech.transcript;speech.stop();typing=true;focused=true;speech.error=""}
                         } else {
@@ -317,7 +325,10 @@ struct InputSheet:View {
         }
         .onChange(of:phase){_,value in if value == .background {speech.stop();dismiss()}}
         .onChange(of:home.d.id){_,_ in speech.stop();dismiss()}
-        .onDisappear{focused=false;submission?.cancel();speech.stop()}
+        .onChange(of:draft){_,value in
+            if panel == .keyboard && !sending && !value.isEmpty {home.prepareTyping()}
+        }
+        .onDisappear{home.releaseTyping();focused=false;submission?.cancel();speech.stop()}
     }
 }
 

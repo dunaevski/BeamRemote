@@ -157,10 +157,10 @@ precondition(!ProjectorCommand.accepted("failed"))
 print("HDMI source order and projector HOME and MENU holds OK")
 
 precondition(SpokenAction.parse("Громче!") == .key("volumeup"))
-precondition(SpokenAction.parse("Продолжить") == .key("play"))
-precondition(SpokenAction.parse("Найди Кино") == .dictate("Кино"))
+precondition(SpokenAction.parse("Продолжить") == .playback(true))
+precondition(SpokenAction.parse("Найди Кино") == .search("Кино"))
 precondition(SpokenAction.parse("Открой Netflix") == .app("netflix"))
-precondition(SpokenAction.parse("Эппл ТВ") == .source(3))
+precondition(SpokenAction.parse("Эппл ТВ") == .device(.apple))
 precondition(SpokenAction.parse("фильм про паузу") == .dictate("фильм про паузу"))
 precondition(ProjectorCommand.playback.script(preferProjectivy:false).contains("keyevent 85"))
 var keyboard=StickIME()
@@ -602,3 +602,23 @@ precondition(timerReply(15,nil,cancel:true).isEmpty)
 precondition(timerReply(0,166,changed:true).isEmpty)
 precondition(timerReply(0,166).contains("keyevent 223"))
 print("Sleep schedules, cancellation, movie completion, device statistics, controls and URL validation OK")
+
+precondition(SpokenAction.parse("Переключи на TV Stick") == .device(.stick))
+precondition(SpokenAction.parse("Переключи на проектор") == .device(.projector))
+precondition(SpokenAction.parse("Поставь на паузу!") == .playback(false))
+precondition(SpokenAction.parse("Найди Apple TV") == .search("Apple TV"))
+precondition(SpokenAction.parse("Введи Apple TV") == .dictate("Apple TV"))
+precondition(SpokenAction.parse("HDMI 3") == .source(3))
+let ytPanel="BEAM_YT_PANEL 1:02 31:07\n"
+let ytRaw="BEAM_MEDIA 3 62000 -1 1.0 "+richTitle+" 1 com.google.android.youtube.tv"
+let ytVideo=AndroidPlayback.parse(ytPanel+ytRaw)!
+precondition(ytVideo.youtube && ytVideo.clock?.duration==1867 && ytVideo.controls==1)
+precondition(AndroidPlayback.parse(ytPanel+ytRaw.replacingOccurrences(of:" -1 ",with:" 120000 "))?.clock?.duration==120)
+precondition(AndroidPlayback.parse(ytPanel+ytRaw.replacingOccurrences(of:"youtube.tv",with:"other"))?.clock?.duration==nil)
+precondition(AndroidPlayback.parse("BEAM_YT_PANEL 4:02 31:07\n"+ytRaw)?.clock?.duration==nil)
+let ytDump="BEAM_UP 70.0 0\npackage=com.google.android.youtube.tv\nactive=true\nstate=PlaybackState {state=3, position=2000, speed=1.0, updated=10000}\nmetadata:size=5, description=Example, Channel, null"
+precondition(AndroidPlayback.parse(ytPanel+ytDump)?.clock?.duration==1867)
+var ytLater=AndroidPlayback.parse(ytRaw)!
+ytLater.reuseDuration(title:ytVideo.title,clock:ytVideo.clock)
+precondition(ytLater.clock?.duration==1867)
+print("YouTube TV panel, session priority and voice routing OK")

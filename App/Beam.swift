@@ -81,6 +81,47 @@ extension Device {
     }
 }
 
+// Keep the shimmer local to placeholders so the remote stays interactive.
+struct BeamSkeleton:View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var moving=false
+    var radius:CGFloat=6
+
+    var body:some View {
+        let shape=RoundedRectangle(cornerRadius:radius,style:.continuous)
+        shape.fill(Color.secondary.opacity(0.16))
+            .overlay {
+                if !reduceMotion && phase == .active {
+                    GeometryReader { geo in
+                        LinearGradient(colors:[.clear,Color.primary.opacity(0.09),.clear],
+                                       startPoint:.leading,endPoint:.trailing)
+                            .frame(width:geo.size.width*0.75)
+                            .offset(x:geo.size.width*(moving ? 1 : -0.75))
+                            .animation(.linear(duration:1.45).repeatForever(autoreverses:false),value:moving)
+                    }
+                    .onAppear {moving=true}
+                    .onDisappear {moving=false}
+                }
+            }
+            .clipShape(shape)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct AppStripSkeleton:View {
+    var body:some View {
+        HStack(spacing:12) {
+            ForEach(0..<7,id:\.self) { _ in
+                BeamSkeleton(radius:69*0.22).frame(width:69,height:69)
+            }
+        }
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel("Загрузка приложений")
+    }
+}
+
 struct Console:View {
     @StateObject private var home=Home.shared
     @Environment(\.scenePhase) private var phase
@@ -272,7 +313,9 @@ struct Console:View {
                         Text(home.console?.name ?? home.d.name).font(.headline).lineLimit(1)
                         Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                     }
-                    if home.console==nil && home.ready {
+                    if home.console==nil && !home.ready && home.loading {
+                        BeamSkeleton().frame(width:104,height:10).padding(.vertical,2)
+                    } else if home.console==nil && home.ready {
                         Text(home.media ?? home.projectorMediaStatus ?? (home.current.isEmpty ? "Подключено":home.current))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         if let clock=home.playbackClock {
@@ -485,11 +528,12 @@ struct Console:View {
         #endif
     }
     private var strip:some View {
-        VStack(alignment:.leading,spacing:4){
+        let waiting=home.loading && home.tiles.isEmpty
+        return VStack(alignment:.leading,spacing:4){
             HStack(spacing:16){
                 Text("Приложения").font(.headline)
                 Spacer()
-                if home.loading {ProgressView()}
+                if home.loading && !waiting {ProgressView().accessibilityLabel("Обновление приложений")}
                 if home.d.kind == .stick || home.d.kind == .projector {APKButton(home:home,compact:true)}
                 Button{home.showLibrary=true}label:{
                     HStack(spacing:4){
@@ -501,7 +545,7 @@ struct Console:View {
             APKStatus(home:home)
             if home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil {
                 Button("Только недавние · подключить список"){settings=true}.font(.footnote)
-            } else if home.tiles.isEmpty {
+            } else if home.tiles.isEmpty && !waiting {
                 Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
             }
             if !home.tiles.isEmpty && home.visibleTiles.isEmpty {
@@ -509,6 +553,7 @@ struct Console:View {
             }
             ScrollView(.horizontal,showsIndicators:false){
                 LazyHStack(spacing:12){
+                    if waiting {AppStripSkeleton()}
                     ForEach(home.visibleTiles){tile in
                         Button {home.launch(tile)} label:{
                             AppArt(device:home.d,tile:tile,width:69)
@@ -559,6 +604,7 @@ struct AppArt:View {
     }
     @ObservedObject private var imageSource=Home.shared
     @State private var image:UIImage?
+    @State private var fetchingID:String?
     private static let cache:NSCache<NSString,UIImage> = {
         let images=NSCache<NSString,UIImage>()
         images.countLimit=140
@@ -585,6 +631,8 @@ struct AppArt:View {
                     Image(uiImage:image).resizable().scaledToFit()
                 }.frame(width:width,height:width)
                     .clipShape(RoundedRectangle(cornerRadius:width*0.22,style:.continuous))
+            } else if fetchingID==imageID {
+                BeamSkeleton(radius:width*0.22).frame(width:width,height:width)
             } else {
                 Image(systemName:AppIconFetcher.builtInSymbols[tile.id] ?? Shortcut.observed(tile.id).symbol)
                     .font(.system(size:width*0.6)).foregroundStyle(placeholderColor)
@@ -592,9 +640,12 @@ struct AppArt:View {
         }.frame(width:width,height:width).contentShape(Rectangle())
         .task(id:imageID){
             if device.kind == .apple && SystemAppArt(tile.id) != nil {return}
-            let key=imageID as NSString
+            let request=imageID
+            let key=request as NSString
             image=Self.cache.object(forKey:key)
             guard image==nil else{return}
+            fetchingID=request
+            defer {if !Task.isCancelled && fetchingID==request {fetchingID=nil}}
             var data:Data?
             if device.kind == .apple {
                 data=await withCheckedContinuation{continuation in
@@ -694,6 +745,20 @@ struct Library:View {
                     }
                     if home.d.kind == .stick {
                         Button("Очистить недавние",role:.destructive){home.edit{$0.recent=[]}}
+                    }
+                }
+                if home.loading && home.tiles.isEmpty {
+                    Section("Загрузка приложений") {
+                        ForEach(0..<5,id:\.self) { index in
+                            HStack(spacing:10) {
+                                BeamSkeleton(radius:12).frame(width:54,height:54)
+                                BeamSkeleton().frame(maxWidth:index.isMultiple(of:2) ? 148:104).frame(height:14)
+                                Spacer(minLength:0)
+                            }
+                            .frame(height:rowHeight)
+                            .listRowInsets(EdgeInsets(top:0,leading:54,bottom:0,trailing:16))
+                            .accessibilityHidden(true)
+                        }
                     }
                 }
                 if !rows.isEmpty {

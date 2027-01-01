@@ -189,7 +189,15 @@ struct DeviceEditor:View {
                         home.apple(tv)
                     }
                 }
-                if home.appleDevices.isEmpty {ProgressView("Поиск в локальной сети")}
+                if home.appleDevices.isEmpty {
+                    VStack(alignment:.leading,spacing:10) {
+                        Text("Поиск в локальной сети").font(.footnote).foregroundStyle(.secondary)
+                        HStack(spacing:10) {
+                            BeamSkeleton(radius:7).frame(width:32,height:32)
+                            BeamSkeleton().frame(maxWidth:156).frame(height:14)
+                        }
+                    }.padding(.vertical,4)
+                }
                 if choosingApple {Button("Отменить выбор"){choosingApple=false}}
             } else {
                 Button("Сменить Apple TV"){choosingApple=true}

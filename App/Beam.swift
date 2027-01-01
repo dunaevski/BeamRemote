@@ -1179,21 +1179,28 @@ private struct SleepPanel:View {
             } catch {status=error.localizedDescription}
         }
     }
+    private var choices:some View {
+        Section {
+            Button("Через 15 мин"){set(15)}
+            Button("Через 30 мин"){set(30)}
+            Button("Через 60 мин"){set(60)}
+            if let end=home.filmEnd {
+                Button("После окончания видео"){set(0,end:end)}
+            }
+            Button("Отменить таймер",role:.destructive){set(0)}
+        } header:{
+            Text(device.name)
+        } footer:{
+            Text("Проектор получит команду сна по ADB. Новый таймер заменяет предыдущий. Для завершения по ролику нужны SmartTube, известная длительность и скорость 1×.")
+        }
+    }
     var body:some View {
         NavigationStack {
             List {
-                Section(device.name) {
-                    ForEach([15,30,60],id:\.self){minutes in
-                        Button("Через "+String(minutes)+" мин"){set(minutes)}
-                    }
-                    if let end=home.filmEnd {Button("После окончания видео"){set(0,end:end)}}
-                    Button("Отменить таймер",role:.destructive){set(0)}
-                } footer:{
-                    Text("Проектор получит команду сна по ADB. Новый таймер заменяет предыдущий. Для завершения по ролику нужны SmartTube, известная длительность и скорость 1×.")
-                }
+                choices
                 if busy {ProgressView()} else if !status.isEmpty {Text(status)}
             }.disabled(busy).navigationTitle("Таймер сна").navigationBarTitleDisplayMode(.inline)
-            .toolbar {Button("Готово"){dismiss()}}
+            .toolbar {ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
         }.onChange(of:home.d.id){_,_ in dismiss()}
     }
 }

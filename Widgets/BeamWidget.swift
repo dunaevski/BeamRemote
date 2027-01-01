@@ -29,14 +29,14 @@ struct XiaomiVolumeIntent:AppIntent {
 }
 
 struct ReadProjectorMedia:AppIntent {
-    static var title:LocalizedStringResource="Обновить название"
+    static var title:LocalizedStringResource="Обновить название и время"
     static var isDiscoverable:Bool=false
     static var openAppWhenRun:Bool=false
     @Parameter(title:"Адрес") var address:String
     init(){}
     init(_ host:String){address=host}
     func perform()async throws->some IntentResult {
-        if let host=Snapshot.localHost(address) {UserDefaults.standard.removeObject(forKey:"media."+host)}
+        if let host=Snapshot.localHost(address) {UserDefaults.standard.set(Date(),forKey:"refresh."+host)}
         return .result()
     }
 }
@@ -47,20 +47,30 @@ private enum DirectMedia {
             var invalid=row;invalid.status="Проверьте порт ADB";return invalid
         }
         let cache=UserDefaults.standard,key="media."+host
-        if let bytes=cache.data(forKey:key),let saved=try? JSONDecoder().decode(Snapshot.self,from:bytes),
-           saved.projectorHost==host,cache.integer(forKey:"port."+host)==port,let stamp=saved.updated,stamp.timeIntervalSinceNow > -60 {
-            return saved
+        let refreshKey="refresh."+host
+        let readPanel=((cache.object(forKey:refreshKey) as? Date)?.timeIntervalSinceNow ?? -60) > -30
+        cache.removeObject(forKey:refreshKey)
+        let saved=cache.data(forKey:key).flatMap{try? JSONDecoder().decode(Snapshot.self,from:$0)}
+        let previous=saved?.projectorHost==host && cache.integer(forKey:"port."+host)==port ? saved:nil
+        if !readPanel,let previous,previous.media != nil,let stamp=previous.updated,stamp.timeIntervalSinceNow > -60 {
+            return previous
         }
         var result=row
         var device=Device(.projector,host:host)
         device.adbPort=number
         do {
-            let client=try StickADB(device,background:true)
-            let item=try await client.nowPlaying()
+            var item=try await StickADB(device,background:true).nowPlaying(readPanel:readPanel)
+            if item==nil {
+                try await Task.sleep(nanoseconds:1_000_000_000)
+                item=try await StickADB(device,background:true).nowPlaying()
+            }
+            item?.reuseDuration(title:previous?.media,clock:previous?.playbackClock)
             result.media=item?.title;result.playing=item?.playing
-            result.status="Плеер не передал название"
+            result.playbackClock=item?.clock
+            result.status=item==nil ? "Ничего не воспроизводится":"Обновите данные"
         } catch {result.status="Проверьте доступ ADB на проекторе"}
         result.updated=Date()
+        guard result.media != nil else{cache.removeObject(forKey:key);return result}
         cache.set(port,forKey:"port."+host)
         cache.set(try? JSONEncoder().encode(result),forKey:key)
         return result
@@ -99,7 +109,7 @@ struct Provider:AppIntentTimelineProvider {
         if let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
             entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry),manualMedia:row.manualMedia))
         }
-        return Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(900)))
+        return Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(row.manualMedia ? 300:900)))
     }
 }
 struct Dashboard:View {
@@ -121,13 +131,34 @@ struct Dashboard:View {
                         if manualMedia,let host=s.projectorHost {
                             Button(intent:ReadProjectorMedia(host)){
                                 Image(systemName:"arrow.clockwise").frame(width:30,height:28)
-                            }.buttonStyle(.plain).accessibilityLabel("Обновить название")
+                            }.buttonStyle(.plain).accessibilityLabel("Обновить название и время")
                         }
                     }
                     if let date=s.updated {
                         Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
                             .font(.subheadline).lineLimit(2).privacySensitive()
-                        Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        if let clock=s.playbackClock {
+                            HStack(spacing:4) {
+                                if let playing=s.playing {Image(systemName:playing ? "play.fill":"pause.fill")}
+                                if let elapsed=clock.elapsed,clock.rate==1 {
+                                    let start=clock.stamp.addingTimeInterval(-elapsed)
+                                    if let duration=clock.duration {
+                                        Text(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
+                                            .multilineTextAlignment(.trailing)
+                                        Text("/ "+PlaybackClock.format(duration))
+                                    } else {
+                                        Text(start,style:.timer)
+                                        Text("/ —")
+                                    }
+                                } else {
+                                    Text(clock.label(at:date)+(clock.duration==nil ? " / —":""))
+                                }
+                            }.font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                        } else if s.media != nil {
+                            Text("Время недоступно").font(.caption2).foregroundStyle(.secondary)
+                        } else {
+                            Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     } else {Text("Укажите IP Xiaomi в настройках виджета").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
                     if s.target != nil || s.projectorHost != nil || (s.updated==nil && Snapshot.rooms.isEmpty) {
                         HStack(spacing:4){

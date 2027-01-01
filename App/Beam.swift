@@ -179,9 +179,6 @@ struct Console:View {
         }
         .sheet(isPresented:$home.showLibrary){Library(home:home)}
         .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
-            if home.cecAppleTV != nil {
-                Button("Включить через Apple TV (CEC)"){home.wakeProjector()}.disabled(!home.wakeStatus.isEmpty)
-            }
             if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
             Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}
             Button("Отмена",role:.cancel){}
@@ -287,6 +284,11 @@ struct Console:View {
                     }
                 }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
+            if home.d.projectorADB && home.ready && home.console==nil && home.playbackClock != nil && home.playbackClock?.duration==nil {
+                Button {Task {await home.readPlayerPanel()}} label:{
+                    Image(systemName:"arrow.clockwise").frame(width:36,height:44)
+                }.accessibilityLabel("Обновить время").accessibilityHint("Откройте панель воспроизведения SmartTube")
+            }
             if home.console != nil {
                 Button{home.openPanel(.voice)}label:{Image(systemName:"mic.fill").frame(width:44,height:44)}
                     .accessibilityLabel("Голосовая команда")

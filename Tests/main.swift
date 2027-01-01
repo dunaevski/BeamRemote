@@ -425,3 +425,57 @@ precondition(PlaybackClock(elapsed:-1,duration:.infinity,rate:1)==nil)
 precondition(Snapshot.selection([automaticWidget],id:automaticWidget.id.uuidString,pinned:false)?.target==automaticWidget.target)
 precondition(Snapshot.selection([automaticWidget],id:"missing",pinned:true)==nil)
 print("Automatic room selection, Android metadata, playback progress and paused/live streams OK")
+
+// Anonymized Android 6 session formats. Inactive SmartTube can be in front.
+let tubeSession="""
+  package=org.smarttube.stable
+  active=false
+  state=PlaybackState {state=3, position=82, buffered position=3800, speed=1.0, updated=1533323}
+  metadata:size=8, description=Ролик, Автор, null
+"""
+let tubePaused=tubeSession.replacingOccurrences(of:"state=3, position=82",with:"state=2, position=159578")
+let vlcPaused="""
+  package=org.videolan.vlc
+  active=true
+  state=PlaybackState {state=2, position=27000, speed=0.0, updated=1963956}
+  metadata:size=10, description=Фильм, часть 2, null, null
+"""
+func projectorPlayback(_ focus:String,_ sessions:String)->AndroidPlayback? {
+    AndroidPlayback.parse("BEAM_UP 1692.819 400.0\nmCurrentFocus=Window{123 u0 "+focus+"/.Main}\n"+sessions+"\nBEAM_END",projector:true)
+}
+let tube=projectorPlayback("org.smarttube.stable",tubeSession)!
+precondition(tube.title=="Ролик, Автор" && tube.playing && abs(tube.clock!.elapsed!-159.578)<0.001)
+let jumped=tubeSession.replacingOccurrences(of:"position=82,",with:"position=60000,").replacingOccurrences(of:"updated=1533323",with:"updated=1692819")
+precondition(projectorPlayback("org.smarttube.stable",jumped)?.clock?.elapsed==60)
+let tubePause=projectorPlayback("org.smarttube.stable",tubePaused)!
+precondition(!tubePause.playing && tubePause.clock?.elapsed==159.578 && tubePause.clock?.rate==0)
+let both=tubePaused+"\n"+vlcPaused
+let vlc=projectorPlayback("org.videolan.vlc",both+"\nSessions Stack\n"+tubeSession)!
+precondition(vlc.title=="Фильм, часть 2" && !vlc.playing && vlc.clock?.elapsed==27)
+precondition(projectorPlayback("launcher",both)==nil)
+precondition(projectorPlayback("launcher",tubeSession)?.playing==true)
+precondition(projectorPlayback("org.videolan.vlc",tubeSession+"\n"+vlcPaused)?.title==vlc.title)
+precondition(projectorPlayback("org.smarttube.stable",tubeSession.replacingOccurrences(of:"state=3",with:"state=6"))?.clock?.rate==0)
+precondition(projectorPlayback("org.smarttube.stable",tubeSession.components(separatedBy:"metadata")[0])?.clock != nil)
+recentMedia.playbackClock=tube.clock
+let savedMedia=try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(recentMedia))
+precondition(savedMedia.playbackClock==tube.clock && savedMedia.fresh(at:Date(timeIntervalSince1970:1300)).playbackClock==nil)
+print("Projector focus, fallback, playback position and widget clock expiry OK")
+let panelMock="""
+dumpsys(){ echo 'mCurrentFocus=Window{123 u0 org.smarttube.stable/.Main}'; }
+uiautomator(){ echo '<node text="ignored" resource-id="other"/><node text="2:39" resource-id="org.smarttube.stable:id/current_time"/><node text="6:38" resource-id="org.smarttube.stable:id/total_time"/>'; }
+
+"""
+let panelTimes=shellReply(panelMock+AndroidPlayback.panelQuery,Data())
+precondition(!panelTimes.contains("ignored"))
+let timedTube=projectorPlayback("org.smarttube.stable",panelTimes+"\n"+tubePaused)!
+precondition(timedTube.clock?.label(at:Date())=="2:39 / 6:38")
+var resumedTube=tube
+resumedTube.reuseDuration(title:timedTube.title,clock:timedTube.clock)
+precondition(resumedTube.clock?.duration==398)
+var otherTube=tube
+otherTube.reuseDuration(title:"Другой ролик",clock:timedTube.clock)
+precondition(otherTube.clock?.duration==nil)
+precondition(projectorPlayback("org.smarttube.stable",panelTimes.replacingOccurrences(of:"2:39",with:"0:00")+"\n"+tubePaused)?.clock?.duration==nil)
+precondition(projectorPlayback("org.smarttube.stable",panelTimes.replacingOccurrences(of:"6:38",with:"1:06:38")+"\n"+tubePaused)?.clock?.duration==3998)
+print("SmartTube panel time filtering, matching and duration reuse OK")

@@ -293,6 +293,7 @@ import ItsytvCore
     private var mediaTimer:Task<Void,Never>?
     private var mediaClient:StickADB?
     private var mediaDate:Date?
+    private var retryingEmptyPlayback=false
     // Refresh after the last tap, outside the volume queue. iOS may decline
     // extra execution time, in which case the dated snapshot remains visible.
     private var widgetMedia:Task<Void,Never>?
@@ -312,15 +313,31 @@ import ItsytvCore
             _=await refreshPlayback(device,token)
         }
     }
-    private func refreshPlayback(_ device:Device,_ token:Int)async->UInt64 {
+    func readPlayerPanel()async {
+        guard d.projectorADB else{return}
+        _=await refreshPlayback(d,epoch,readPanel:true)
+    }
+    private func refreshPlayback(_ device:Device,_ token:Int,readPanel:Bool=false)async->UInt64 {
         guard mediaClient==nil,adb==nil,inputPanel==nil,consoleID==nil,
               let client=try? StickADB(device,background:true) else{return 5}
         mediaClient=client
         defer {if mediaClient===client {mediaClient=nil}}
         do {
-            let item=try await client.nowPlaying()
+            var item=try await client.nowPlaying(readPanel:readPanel)
+            item?.reuseDuration(title:media,clock:playbackClock)
             guard token==epoch,consoleID==nil,!Task.isCancelled else{return 15}
-            let changed=media != item?.title || playing != item?.playing || (Snapshot.shared != nil && widgetData[room.id]?.media != item?.title)
+            // SmartTube briefly removes its session between videos.
+            if device.projectorADB && item==nil && media != nil && !retryingEmptyPlayback {
+                retryingEmptyPlayback=true
+                return 1
+            }
+            retryingEmptyPlayback=false
+            let now=Date()
+            let previous=playbackClock?.position(at:now) ?? -1
+            let position=item?.clock?.position(at:now) ?? -1
+            let clockChanged=playbackClock?.rate != item?.clock?.rate || playbackClock?.duration != item?.clock?.duration
+                || abs(previous-position) > (item?.playing==true ? 4:0)
+            let changed=clockChanged || media != item?.title || playing != item?.playing || (Snapshot.shared != nil && widgetData[room.id]?.media != item?.title)
             media=item?.title;playing=item?.playing;playbackClock=item?.clock
             if changed || (item != nil && (mediaDate?.timeIntervalSinceNow ?? -90) < -60) {
                 mediaDate=Date()
@@ -359,10 +376,10 @@ import ItsytvCore
                 if s.status.isEmpty {s.status=status}
                 s.updated=Date()
                 if online && game==nil {
-                    s.media=media;s.playing=playing
+                    s.media=media;s.playing=playing;s.playbackClock=playbackClock
                     s.mediaUpdated=device.kind == .apple ? s.updated:mediaDate
                 }
-            } else if let old=widgetData[r.id],old.target==device.id {s.status=old.status;s.updated=old.updated;s.media=old.media;s.playing=old.playing;s.mediaUpdated=old.mediaUpdated}
+            } else if let old=widgetData[r.id],old.target==device.id {s.status=old.status;s.updated=old.updated;s.media=old.media;s.playing=old.playing;s.mediaUpdated=old.mediaUpdated;s.playbackClock=old.playbackClock}
             widgetData[r.id]=s
             return s
         }
@@ -387,7 +404,7 @@ import ItsytvCore
     }
     func disconnect(){
         widgetMedia?.cancel();widgetMedia=nil
-        mediaTimer?.cancel();mediaTimer=nil;mediaClient?.cancel();mediaClient=nil;mediaDate=nil
+        mediaTimer?.cancel();mediaTimer=nil;mediaClient?.cancel();mediaClient=nil;mediaDate=nil;retryingEmptyPlayback=false
         cecTask?.cancel();cecTask=nil;wakeStatus="";projectorOffline=false
         closeInput();endHold();repeatPending=false
         sourceNotice="";wakeAfterSwitch=nil;switching=UUID()

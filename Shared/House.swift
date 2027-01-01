@@ -156,10 +156,11 @@ struct Snapshot:Codable {
     var media:String?
     var projectorHost:String?
     var mediaUpdated:Date?
+    var playbackClock:PlaybackClock?
     var mediaExpiry:Date? {(mediaUpdated ?? updated)?.addingTimeInterval(300)}
     func fresh(at date:Date)->Snapshot {
         var row=self
-        if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil}
+        if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil;row.playbackClock=nil}
         return row
     }
     var playing:Bool?

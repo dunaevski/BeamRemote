@@ -11,6 +11,12 @@ struct XiaomiVolumeIntent:AppIntent {
     static var title:LocalizedStringResource="Громкость проектора"
     static var isDiscoverable:Bool=false
     static var openAppWhenRun:Bool=false
+    static let tapped="volumeTap"
+    // Volume changes nothing on the widget, so its reload must not wait for the network.
+    static var recent:Bool {
+        let age=(UserDefaults.standard.object(forKey:tapped) as? Date)?.timeIntervalSinceNow ?? -60
+        return age > -3 && age<=0
+    }
     @Parameter(title:"Адрес") var address:String
     @Parameter(title:"Громче") var louder:Bool
     @Parameter(title:"Комната") var room:String
@@ -24,40 +30,21 @@ struct XiaomiVolumeIntent:AppIntent {
         if !target.isEmpty {
             guard Snapshot.rooms.contains(where:{$0.id.uuidString==room && $0.target?.uuidString==target && $0.projectorHost==address}) else{return .result()}
         }
-        try await ProjectorVolume.send(address,louder ? "volumeup":"volumedown")
-        return .result()
-    }
-}
-
-struct ReadProjectorMedia:AppIntent {
-    static var title:LocalizedStringResource="Обновить название и время"
-    static var isDiscoverable:Bool=false
-    static var openAppWhenRun:Bool=false
-    @Parameter(title:"Адрес") var address:String
-    init(){}
-    init(_ host:String){address=host}
-    func perform()async throws->some IntentResult {
-        if let host=Snapshot.localHost(address) {UserDefaults.standard.set(Date(),forKey:"refresh."+host)}
+        ProjectorVolume.post(address,louder ? "volumeup":"volumedown")
+        UserDefaults.standard.set(Date(),forKey:Self.tapped)
         return .result()
     }
 }
 
 private enum DirectMedia {
+    // Only used while the app is closed and both parts share the group.
     static func update(_ row:Snapshot)async->Snapshot {
-        guard let host=Snapshot.localHost(row.projectorHost),let port=row.projectorPort,port>0,row.canPlay else{return row}
-        let cache=UserDefaults.standard
-        let key="refresh."+host
-        let refreshed=cache.object(forKey:key) as? Date
-        if let stamp=row.mediaUpdated ?? row.updated,stamp.timeIntervalSinceNow > -12,stamp > (refreshed ?? .distantPast) {
-            return row
-        }
-        let readPanel=(refreshed?.timeIntervalSinceNow ?? -60) > -30
-        cache.removeObject(forKey:key)
-        var result=row
+        guard let host=Snapshot.localHost(row.projectorHost),let port=row.projectorPort,port>0,row.canPlay,
+              (row.mediaUpdated ?? row.updated ?? .distantPast).timeIntervalSinceNow < -12 else{return row}
         var device=Device(.projector,host:host)
         device.adbPort=port
         do {
-            var item=try await StickADB(device,background:true).nowPlaying(readPanel:readPanel)
+            var item=try await StickADB(device,background:true).nowPlaying()
             if item==nil {
                 try await Task.sleep(nanoseconds:1_000_000_000)
                 item=try await StickADB(device,background:true).nowPlaying()
@@ -66,16 +53,17 @@ private enum DirectMedia {
             if let previous=Snapshot.rooms.first(where:{$0.target==row.target && $0.projectorHost==host && $0.projectorPort==port}) {
                 item?.reuseDuration(title:previous.media,clock:previous.playbackClock)
             }
+            var result=row
             result.media=item?.title;result.playing=item?.playing
             result.playbackClock=item?.clock
-            result.status=item==nil ? "Ничего не воспроизводится":"Обновите данные"
+            if item==nil {result.status="Ничего не воспроизводится"}
+            result.updated=Date()
+            result.mediaUpdated=result.updated
+            return result
         } catch {
-            result.media=nil;result.playing=nil;result.playbackClock=nil
-            result.status="Нет доступа ADB"
+            // The last reply is still useful when the projector is busy or asleep.
+            return row
         }
-        result.updated=Date()
-        result.mediaUpdated=result.updated
-        return result
     }
 }
 
@@ -87,17 +75,34 @@ struct Provider:TimelineProvider {
     func placeholder(in context:Context)->Entry{Entry(date:Date(),data:.empty)}
     private func current()->Entry {
         let now=Date()
-        let id=Snapshot.shared?.string(forKey:"lastRoom")
+        let id=Snapshot.store.string(forKey:"lastRoom")
         let row=Snapshot.selection(Snapshot.rooms,id:id,pinned:false) ?? .empty
         return Entry(date:now,data:row.fresh(at:now))
     }
+    // A reply means that Beam is running and has newer data than any direct request.
+    private func receive()async->Bool {
+        guard let key=WidgetRelay.key(Bundle.main.bundleURL),let state=await WidgetRelay.fetch(key) else{return false}
+        let cache=UserDefaults.standard
+        let last=cache.object(forKey:"relayStamp") as? Date ?? .distantPast
+        guard state.stamp>=last || last.timeIntervalSinceNow>0 else{return true}
+        cache.set(try? JSONEncoder().encode(state.rooms),forKey:"snapshots")
+        cache.set(state.room,forKey:"lastRoom")
+        cache.set(state.stamp,forKey:"relayStamp")
+        return true
+    }
     func getSnapshot(in context:Context,completion:@escaping (Entry)->Void) {
-        completion(current())
+        Task {
+            _=await receive()
+            completion(current())
+        }
     }
     func getTimeline(in context:Context,completion:@escaping (Timeline<Entry>)->Void) {
         Task {
+            let tapped=XiaomiVolumeIntent.recent
+            let running=tapped ? false:await receive()
             var row=current()
-            if !context.isPreview,row.data.projectorPort != nil {
+            let direct = !running && !tapped && !context.isPreview && Snapshot.shared != nil && row.data.projectorPort != nil
+            if direct {
                 let data=await DirectMedia.update(row.data)
                 // A slow ADB reply must not replace a newly selected remote.
                 let latest=current()
@@ -106,92 +111,171 @@ struct Provider:TimelineProvider {
                 } else {row=latest}
             }
             var entries=[row]
-            if let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
+            if !tapped,let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
                 entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry)))
             }
-            completion(Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(row.data.projectorPort != nil ? 45:900))))
+            completion(Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(direct ? 300:900))))
         }
     }
 }
 struct Dashboard:View {
     @Environment(\.widgetFamily) var family
     let s:Snapshot
+    private var small:Bool {family == .systemSmall}
+    private var connected:Bool {s.target != nil || s.projectorHost != nil}
+    private var art:String {
+        if s.device.localizedCaseInsensitiveContains("apple") {return "appletv.fill"}
+        if s.projectorHost != nil {return "videoprojector.fill"}
+        return s.canPlay || s.target==nil ? "tv.fill":"gamecontroller.fill"
+    }
+    private var headline:String {
+        if let media=s.media {return media}
+        if s.updated==nil {return "Откройте Beam и выберите пульт"}
+        return s.status.isEmpty ? s.name:s.status
+    }
     var body:some View {
         Group {
-            if family == .accessoryCircular {
-                Image(systemName:"av.remote.fill").font(.title2).accessibilityLabel(s.name)
-            } else if family == .accessoryRectangular {
-                VStack(alignment:.leading){Label(s.device,systemImage:"av.remote.fill").lineLimit(1);Text(s.media ?? s.name).font(.caption).privacySensitive()}
-            } else {
-                VStack(alignment:.leading,spacing:6){
-                    HStack {
-                        Text(s.device).font(.headline).lineLimit(1)
-                        Spacer(minLength:2)
-                        if family != .systemSmall {Text(s.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
-                        if s.projectorPort != nil,let host=s.projectorHost {
-                            Button(intent:ReadProjectorMedia(host)){
-                                Image(systemName:"arrow.clockwise").frame(width:30,height:28)
-                            }.buttonStyle(.plain).accessibilityLabel("Обновить название и время")
-                        }
-                    }
-                    if let date=s.updated {
-                        Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
-                            .font(.subheadline).lineLimit(2).privacySensitive()
-                        if let clock=s.playbackClock {
-                            HStack(spacing:4) {
-                                if let playing=s.playing {Image(systemName:playing ? "play.fill":"pause.fill")}
-                                if let elapsed=clock.elapsed,clock.rate==1,let expiry=s.mediaExpiry {
-                                    let start=clock.stamp.addingTimeInterval(-elapsed)
-                                    let end=min(expiry,clock.duration.map{start.addingTimeInterval($0)} ?? expiry)
-                                    if end>start {
-                                        Text(timerInterval:start...end,countsDown:false)
-                                            .frame(width:elapsed>=3600 ? 62:42,alignment:.leading)
-                                    }
-                                    if let duration=clock.duration {Text("/ "+PlaybackClock.format(duration))}
-                                } else {
-                                    Text(clock.label(at:date))
-                                }
-                            }.font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).privacySensitive()
-                        } else if s.projectorHost==nil {
-                            Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    } else {Text(Snapshot.shared==nil ? "Кнопки управляют выбранным пультом через Beam":"Откройте Beam и выберите пульт").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
-                    if s.target != nil || s.projectorHost != nil || (s.updated==nil && Snapshot.rooms.isEmpty) {
-                        HStack(spacing:4){
-                            Link(destination:s.url()){
-                                Image(systemName:"av.remote.fill").frame(maxWidth:.infinity,minHeight:32)
-                                    .background(Color.accentColor.opacity(0.16),in:Capsule())
-                            }.accessibilityLabel("Открыть пульт Beam")
-                            quick("volumedown","minus","Тише")
-                            if s.canPlay || s.target==nil {
-                                quick("play",s.playing.map{$0 ? "pause.fill":"play.fill"} ?? "playpause.fill","Пауза или воспроизведение")
-                            }
-                            quick("volumeup","plus","Громче")
-                        }.buttonStyle(.plain)
-                        if family == .systemLarge && s.target != nil {
-                            if !s.sources.isEmpty {
-                                HStack{
-                                    ForEach(s.sources){t in Button(intent:BeamRemoteAction(s,"source",t.id)){Text(t.name).font(.caption).lineLimit(2)}}
-                                }
-                            }
-                            if (s.shortcuts ?? []).isEmpty { Text("Откройте список приложений в Beam").font(.footnote) }
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]){
-                                ForEach((s.shortcuts ?? []).prefix(4)){t in
-                                    Button(intent:BeamRemoteAction(s,"launch",t.id)){Text(t.name).font(.caption).lineLimit(1).frame(maxWidth:.infinity)}
-                                }
-                            }
-                        }
-                    } else {Text("Откройте Beam").font(.caption).foregroundStyle(.secondary)}
+            switch family {
+            case .accessoryCircular:
+                ZStack {
+                    AccessoryWidgetBackground()
+                    Image(systemName:"av.remote.fill").font(.title2)
+                }.accessibilityElement(children:.ignore).accessibilityLabel("Пульт "+s.device)
+            case .accessoryRectangular:
+                VStack(alignment:.leading,spacing:1) {
+                    Label(s.device,systemImage:"av.remote.fill").font(.headline).lineLimit(1).widgetAccentable()
+                    Text(s.media ?? s.name).font(.caption).lineLimit(1).privacySensitive()
+                    progress
                 }.frame(maxWidth:.infinity,alignment:.leading)
+            default:home
             }
-        }.widgetURL(family == .accessoryCircular || family == .accessoryRectangular ? (s.target==nil ? URL(string:"beamremote://remote"):s.url()):nil).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
+        }
+        .widgetURL(s.target==nil ? URL(string:"beamremote://remote"):s.url())
+        .containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
+    }
+    private var home:some View {
+        VStack(alignment:.leading,spacing:0) {
+            header
+            Spacer(minLength:6)
+            if s.media != nil {
+                progress
+                Spacer(minLength:6)
+            }
+            controls
+            if family == .systemLarge && s.target != nil {
+                Spacer(minLength:10)
+                extras
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+    }
+    private var header:some View {
+        HStack(alignment:.top,spacing:10) {
+            if !small {
+                Image(systemName:art).font(.system(size:19,weight:.medium)).foregroundStyle(Color.accentColor)
+                    .frame(width:42,height:42)
+                    .background(Color.accentColor.opacity(0.14),in:RoundedRectangle(cornerRadius:10,style:.continuous))
+                    .widgetAccentable().accessibilityHidden(true)
+            }
+            VStack(alignment:.leading,spacing:2) {
+                Text(small || s.name==s.device ? s.device:s.device+" · "+s.name)
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                Text(headline).font(small ? .subheadline.weight(.semibold):.headline)
+                    .lineLimit(small || family == .systemLarge ? 2:1)
+                    .foregroundStyle(s.media==nil ? .secondary:.primary).privacySensitive()
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            if !small && s.target != nil && s.canPlay {
+                Button(intent:BeamRemoteAction(s,"refresh")) {
+                    Image(systemName:"arrow.clockwise").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary).frame(width:34,height:34).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Обновить название и время")
+            }
+        }
+    }
+    // WidgetKit advances the time and the bar from the same interval.
+    @ViewBuilder private var progress:some View {
+        if let clock=s.playbackClock,let elapsed=clock.elapsed,let date=s.mediaUpdated ?? s.updated {
+            let running=s.playing==true && clock.rate==1
+            let start=clock.stamp.addingTimeInterval(-min(elapsed,clock.duration ?? elapsed))
+            let width:CGFloat=max(elapsed,clock.duration ?? 0)>=3600 ? 48:34
+            HStack(spacing:8) {
+                if let total=clock.duration {
+                    let interval=start...start.addingTimeInterval(total)
+                    let position=clock.position(at:date) ?? 0
+                    if !small && family != .accessoryRectangular {
+                        Group {
+                            if running {Text(timerInterval:interval,countsDown:false)}
+                            else {Text(PlaybackClock.format(position))}
+                        }.frame(width:width,alignment:.leading)
+                    }
+                    Group {
+                        if running {ProgressView(timerInterval:interval,countsDown:false)}
+                        else {ProgressView(value:min(position,total),total:total)}
+                    }.progressViewStyle(.linear).labelsHidden()
+                    if !small && family != .accessoryRectangular {
+                        Text(PlaybackClock.format(total)).frame(width:width,alignment:.trailing)
+                    }
+                } else if running,let expiry=s.mediaExpiry,expiry>start {
+                    Text(timerInterval:start...expiry,countsDown:false)
+                } else {
+                    Text(clock.label(at:date))
+                }
+            }
+            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            .privacySensitive().accessibilityElement(children:.combine)
+        }
+    }
+    @ViewBuilder private var controls:some View {
+        if connected || (s.updated==nil && Snapshot.rooms.isEmpty) {
+            HStack(spacing:small ? 6:8) {
+                if !small {
+                    Link(destination:s.target==nil ? URL(string:"beamremote://remote")!:s.url()) {
+                        key("av.remote.fill",tint:true)
+                    }.accessibilityLabel("Открыть пульт Beam")
+                }
+                quick("volumedown","minus","Тише")
+                if s.canPlay || s.target==nil {
+                    quick("play",s.playing.map{$0 ? "pause.fill":"play.fill"} ?? "playpause.fill",
+                          s.playing==true ? "Пауза":"Воспроизведение")
+                }
+                quick("volumeup","plus","Громче")
+            }.buttonStyle(.plain)
+        }
+    }
+    @ViewBuilder private var extras:some View {
+        VStack(spacing:8) {
+            if !s.sources.isEmpty {
+                HStack(spacing:8) {
+                    ForEach(s.sources){t in tile(t,"source")}
+                }
+            }
+            if (s.shortcuts ?? []).isEmpty {
+                if s.canPlay {Text("Откройте список приложений в Beam").font(.footnote).foregroundStyle(.secondary)}
+            } else {
+                LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible())],spacing:8) {
+                    ForEach((s.shortcuts ?? []).prefix(4)){t in tile(t,"launch")}
+                }
+            }
+        }.buttonStyle(.plain)
+    }
+    private func tile(_ t:Tile,_ action:String)->some View {
+        Button(intent:BeamRemoteAction(s,action,t.id)) {
+            Text(t.name).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:40)
+                .background(.quaternary.opacity(0.6),in:RoundedRectangle(cornerRadius:12,style:.continuous))
+        }
+    }
+    private func key(_ icon:String,tint:Bool=false)->some View {
+        Image(systemName:icon).font(.system(size:16,weight:.semibold))
+            .foregroundStyle(tint ? Color.accentColor:Color.primary)
+            .frame(maxWidth:.infinity,minHeight:38)
+            .background(tint ? AnyShapeStyle(Color.accentColor.opacity(0.14)):AnyShapeStyle(.quaternary.opacity(0.6)),in:Capsule())
+            .contentShape(Capsule())
     }
     @ViewBuilder func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
-        let art=Image(systemName:icon).frame(maxWidth:.infinity,minHeight:32).background(.quaternary,in:Capsule())
         if s.projectorHost != nil && (cmd=="volumeup" || cmd=="volumedown") {
-            Button(intent:XiaomiVolumeIntent(s,cmd=="volumeup")){art}.accessibilityLabel(label)
+            Button(intent:XiaomiVolumeIntent(s,cmd=="volumeup")){key(icon)}.accessibilityLabel(label)
         } else {
-            Button(intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){art}.accessibilityLabel(label)
+            Button(intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){key(icon)}.accessibilityLabel(label)
         }
     }
 }
@@ -273,7 +357,7 @@ private struct PlayerPanel:View {
         }.buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("Закрыть мини-плеер")
     }
     private var title:some View {
-        Text(context.isStale ? context.attributes.deviceName:state.title)
+        Text(state.title)
             .font(.subheadline.weight(.semibold))
             .lineLimit(1).truncationMode(.tail).privacySensitive()
     }

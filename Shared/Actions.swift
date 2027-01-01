@@ -89,7 +89,8 @@ struct BeamRemoteAction:LiveActivityIntent {
 final class ProjectorVolume:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
     private static let session:URLSession = {
         let config=URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource=2
+        config.timeoutIntervalForRequest=3
+        config.timeoutIntervalForResource=8
         config.httpMaximumConnectionsPerHost=1
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration:config,delegate:ProjectorVolume(),delegateQueue:nil)
@@ -98,11 +99,30 @@ final class ProjectorVolume:NSObject,URLSessionTaskDelegate,@unchecked Sendable 
                     newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){
         completionHandler(nil)
     }
-    static func send(_ address:String,_ action:String)async throws {
+    // iOS ignores taps on a widget until the previous intent has returned. Queue the
+    // request on the single connection, which keeps the order, and return at once.
+    static func post(_ address:String,_ action:String,done:@escaping @Sendable(Bool)->Void={_ in}) {
+        guard let url=try? link(address,action) else{done(false);return}
+        #if WIDGET
+        let finished=DispatchSemaphore(value:0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason:"Beam volume") { expired in
+            if !expired {_=finished.wait(timeout:.now()+8)}
+        }
+        #endif
+        session.dataTask(with:url) { data,response,_ in
+            #if WIDGET
+            finished.signal()
+            #endif
+            done(data != nil && (try? check(data!,response)) != nil)
+        }.resume()
+    }
+    private static func link(_ address:String,_ action:String)throws->URL {
         guard let host=Snapshot.localHost(address),action=="volumeup" || action=="volumedown",
               let url=URL(string:"http://"+host+":6095/controller?action=keyevent&keycode="+action)
         else{throw URLError(.badURL)}
-        let (data,response)=try await session.data(from:url)
+        return url
+    }
+    private static func check(_ data:Data,_ response:URLResponse?)throws {
         guard let http=response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else{throw URLError(.badServerResponse)}
         if let json=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
            let code=json["status"] as? Int,code != 0 {throw URLError(.badServerResponse)}

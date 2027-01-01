@@ -58,6 +58,7 @@ struct SettingsScreen:View {
     @State private var firstKind=Kind.ya
     @State private var removeRoom:UUID?
     @State private var confirmRemove=false
+    @AppStorage(Haptics.setting) private var haptics=true
     var body:some View {
         NavigationStack {
             List {
@@ -67,10 +68,17 @@ struct SettingsScreen:View {
                     }
                     NavigationLink{BackupScreen(home:home)}label:{Label("Резервная копия",systemImage:"externaldrive.fill")}
                 }
+                if Haptics.supported {
+                    Section {
+                        Toggle("Виброотклик",isOn:$haptics).onChange(of:haptics){_,on in if on {Haptics.play(.key)}}
+                    } header:{Text("Пульт")} footer:{
+                        Text("iPhone отвечает вибрацией на нажатия, удержания и свайпы. Нужна системная настройка «Звуки, тактильные сигналы».")
+                    }
+                }
                 Section {
                     Toggle("Автозапуск мини-плеера",isOn:Binding(get:{home.automaticPlayer},set:{home.setAutomaticPlayer($0)}))
                     if home.automaticPlayer && !ActivityAuthorizationInfo().areActivitiesEnabled {
-                        Text("Разрешите Live Activities в настройках iPhone для Beam.").font(.footnote)
+                        Text("Разрешите Live Activities в настройках \(Haptics.device) для Beam.").font(.footnote)
                     }
                 } header:{Text("Воспроизведение")} footer:{
                     Text("Когда Beam открыт и видео играет, название и кнопки управления появляются на экране блокировки и в Dynamic Island. Крестик скрывает мини-плеер до следующего видео.")

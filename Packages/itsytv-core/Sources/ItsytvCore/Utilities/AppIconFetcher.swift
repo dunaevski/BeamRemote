@@ -26,7 +26,17 @@ public enum AppIconFetcher {
     ]
 
     /// Built-in apps whose icon is on the App Store after all, under another ID.
-    private static let builtInAppStoreIDs = ["com.apple.TVWatchList": "com.apple.tv"]
+    private static let builtInAppStoreIDs = [
+        "com.apple.TVWatchList": "com.apple.tv",
+        "com.apple.TVMusic": "com.apple.Music",
+        "com.apple.TVPhotos": "com.apple.mobileslideshow",
+        "com.apple.podcasts": "com.apple.podcasts",
+        "com.apple.TVPodcasts": "com.apple.podcasts",
+        "com.apple.facetime": "com.apple.facetime",
+        "com.apple.TVFaceTime": "com.apple.facetime",
+        "com.apple.Fitness": "com.apple.Fitness",
+        "com.apple.TVFitness": "com.apple.Fitness",
+    ]
 
     /// The ID to look an app's icon up under on the App Store, nil for one without an icon there.
     public static func appStoreID(for bundleID: String) -> String? {
@@ -48,8 +58,18 @@ public enum AppIconFetcher {
         let country = Locale.current.region?.identifier.lowercased() ?? "us"
         let entities = ["tvSoftware", "software"]
         // Built-in apps have names like "TV": searching for that finds somebody else's app.
-        let searchName = storeID == bundleID ? name : nil
-        fetchWithEntities(bundleID: storeID, name: searchName, country: country, entities: entities, completion: completion)
+        guard builtInAppStoreIDs[bundleID] != nil else {
+            fetchWithEntities(bundleID: storeID, name: name, country: country, entities: entities, completion: completion)
+            return
+        }
+        // Not every region lists Apple's own apps.
+        fetchWithEntities(bundleID: storeID, name: nil, country: country, entities: ["software"]) { data in
+            guard data == nil, country != "us" else {
+                completion(data)
+                return
+            }
+            fetchWithEntities(bundleID: storeID, name: nil, country: "us", entities: ["software"], completion: completion)
+        }
     }
 
     private static func fetchWithEntities(

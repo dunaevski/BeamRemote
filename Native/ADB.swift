@@ -453,6 +453,11 @@ final class StickADB {
             throw BeamError.message("Проектор отклонил команду ADB")
         }
     }
+    func startRemoteMic()async throws {
+        guard projectorMode else{throw Self.invalid}
+        let reply=try await execute(ProjectorMic.script,inputTimeout:8)
+        guard ProjectorCommand.accepted(reply) else{throw Self.invalid}
+    }
     func openStickSearch()async throws {
         guard !projectorMode else{throw Self.invalid}
         let result=try await execute("input keyevent 84 && echo BEAM_DONE",inputTimeout:6)

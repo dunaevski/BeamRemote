@@ -28,12 +28,12 @@ private final class VoiceCapture:ObservableObject {
                 SFSpeechRecognizer.requestAuthorization{continuation.resume(returning:$0)}
             }
             guard id==session else{return}
-            guard speech == .authorized else{fail("Разрешите распознавание речи в настройках iPhone.");return}
+            guard speech == .authorized else{fail("Разрешите распознавание речи в настройках \(Haptics.device).");return}
             let allowed=await withCheckedContinuation{continuation in
                 AVAudioApplication.requestRecordPermission{continuation.resume(returning:$0)}
             }
             guard id==session else{return}
-            guard allowed else{fail("Разрешите доступ к микрофону в настройках iPhone.");return}
+            guard allowed else{fail("Разрешите доступ к микрофону в настройках \(Haptics.device).");return}
             guard let recognizer=SFSpeechRecognizer(locale:Locale(identifier:"ru-RU")),recognizer.isAvailable
             else{fail("Распознавание речи сейчас недоступно.");return}
             self.recognizer=recognizer
@@ -140,7 +140,7 @@ struct InputSheet:View {
         speech.start{text in
             guard home.d.id==device else{return}
             if !typing && panel.isSearch {
-                draft=panel == .smartTube ? text:SpokenQuery.clean(text)
+                draft=SpokenQuery.clean(text)
                 guard draft.utf8.count<=512 else{typing=true;focused=true;return}
                 submitSearch()
                 return
@@ -163,12 +163,12 @@ struct InputSheet:View {
             guard !Task.isCancelled,device==home.d.id else{return}
             do {
                 try await home.searchTV(text,smartTube:panel == .smartTube)
-                BeamLog.add("search: command completed")
+                BeamLog.add("search: command completed");Haptics.play(.success)
                 guard !Task.isCancelled,device==home.d.id else{return}
                 close()
             } catch {
                 guard !Task.isCancelled else{return}
-                BeamLog.add("search: failed")
+                BeamLog.add("search: failed");Haptics.play(.failure)
                 self.error=error.localizedDescription
                 typing=true
             }
@@ -184,11 +184,11 @@ struct InputSheet:View {
             guard !Task.isCancelled,device==home.d.id else{return}
             do {
                 try await home.typeText(text)
-                BeamLog.add("input: command completed")
+                BeamLog.add("input: command completed");Haptics.play(.success)
                 guard !Task.isCancelled,device==home.d.id else{return}
                 close()
             }
-            catch {BeamLog.add("input: failed");self.error=error.localizedDescription}
+            catch {BeamLog.add("input: failed");Haptics.play(.failure);self.error=error.localizedDescription}
         }
     }
     private var fieldText:Binding<String> {
@@ -258,9 +258,9 @@ struct InputSheet:View {
                     } else {
                         Button{if speech.active {speech.endRecording()} else {listen()}}label:{
                             Image(systemName:speech.active ? "stop.fill":"mic.fill")
-                                .font(.largeTitle).foregroundStyle(.white).frame(width:76,height:76)
+                                .font(.largeTitle).foregroundStyle(.white).contentTransition(.symbolEffect(.replace)).frame(width:84,height:84)
                                 .background(speech.active ? Color.red:Color.accentColor,in:Circle())
-                        }.accessibilityLabel(speech.active ? "Завершить запись":"Начать запись")
+                        }.buttonStyle(TileStyle()).accessibilityLabel(speech.active ? "Завершить запись":"Начать запись")
                         Text(speech.transcript.isEmpty ? (speech.active ? (speech.recording ? "Слушаю…":"Подождите…"):"Голосовой ввод"):speech.transcript)
                             .font(.title3.weight(.medium))
                         if panel.isSearch {
@@ -395,7 +395,7 @@ private final class VoiceConverter {
             AVAudioApplication.requestRecordPermission{continuation.resume(returning:$0)}
         }
         guard token==id,!Task.isCancelled else{return}
-        guard permitted else{error="Разрешите микрофон в настройках iPhone.";return}
+        guard permitted else{error="Разрешите микрофон в настройках \(Haptics.device).";return}
         // Warm up the audio session before Google starts its listening timeout.
         do {
             let session=AVAudioSession.sharedInstance()
@@ -443,7 +443,7 @@ private final class VoiceConverter {
             stop()
             if error.isEmpty {
                 if packets==0 {error="Голосовой канал закрылся до передачи звука."}
-                else if !heardAudio {error="Микрофон не уловил звук. Поднесите iPhone ближе и повторите."}
+                else if !heardAudio {error="Микрофон не уловил звук. Поднесите \(Haptics.device) ближе и повторите."}
             }
         }
     }
@@ -482,7 +482,7 @@ private final class VoiceConverter {
             AVAudioApplication.requestRecordPermission{continuation.resume(returning:$0)}
         }
         guard token==id,!Task.isCancelled else{return}
-        guard permitted else{error="Разрешите микрофон в настройках iPhone.";return}
+        guard permitted else{error="Разрешите микрофон в настройках \(Haptics.device).";return}
         // Record while Siri opens, so the first words are not lost.
         do {try record(id)} catch {self.error=error.localizedDescription;stop(home);return}
         let endpoints=home.siriEndpoints
@@ -520,7 +520,7 @@ private final class VoiceConverter {
         if home.siriEndpoints != endpoints {held=false}
         stop(home)
         if sent==0 {error="Siri закрылась до передачи звука."}
-        else if !heardAudio {error="Микрофон не уловил звук. Поднесите iPhone ближе и повторите."}
+        else if !heardAudio {error="Микрофон не уловил звук. Поднесите \(Haptics.device) ближе и повторите."}
     }
     private func record(_ id:UUID)throws{
         let session=AVAudioSession.sharedInstance()
@@ -562,6 +562,16 @@ private final class VoiceConverter {
         if ownsAudio {try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation);ownsAudio=false}
     }
 }
+private struct VoiceMark:View {
+    let listening:Bool
+    let heard:Bool
+    var body:some View {
+        Image(systemName:listening ? "waveform":"mic.fill").font(.system(size:38,weight:.medium)).foregroundStyle(.white)
+            .contentTransition(.symbolEffect(.replace)).symbolEffect(.variableColor.iterative,isActive:listening)
+            .frame(width:92,height:92).background(listening ? Color.red:Color.accentColor,in:Circle())
+            .scaleEffect(heard ? 1.08:1).animation(.spring(duration:0.4,bounce:0.5),value:heard).accessibilityHidden(true)
+    }
+}
 struct SiriSheet:View {
     @ObservedObject var home:Home
     @StateObject private var voice=SiriSpeech()
@@ -569,8 +579,7 @@ struct SiriSheet:View {
     @Environment(\.scenePhase) private var phase
     var body:some View {
         VStack(spacing:18){
-            Image(systemName:voice.listening ? "waveform":"mic.fill")
-                .font(.largeTitle).foregroundStyle(voice.listening ? Color.red:Color.accentColor)
+            VoiceMark(listening:voice.listening,heard:voice.heardAudio)
             Text(voice.listening ? "Говорите":"Siri").font(.title2.bold())
             Text(voice.error.isEmpty ? (voice.listening ? (voice.heardAudio ? "Слышу вас…":"Слушаю…"):"Передаю Siri на Apple TV…"):voice.error)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
@@ -583,6 +592,7 @@ struct SiriSheet:View {
         }.padding()
         .task {
             await voice.start(home)
+            if !Task.isCancelled {Haptics.play(voice.error.isEmpty ? .success:.failure)}
             if !Task.isCancelled && voice.error.isEmpty {dismiss()}
         }
         .onChange(of:phase){_,phase in if phase == .background {voice.stop(home);dismiss()}}
@@ -596,8 +606,7 @@ struct StickVoiceSheet:View {
     @Environment(\.scenePhase) private var phase
     var body:some View {
         VStack(spacing:18){
-            Image(systemName:voice.listening ? "waveform":"mic.fill")
-                .font(.largeTitle).foregroundStyle(voice.listening ? Color.red:Color.accentColor)
+            VoiceMark(listening:voice.listening,heard:voice.heardAudio)
             Text(voice.listening ? "Говорите":"Google Ассистент").font(.title2.bold())
             Text(voice.error.isEmpty ? (voice.listening ? (voice.heardAudio ? "Слышу вас…":"Слушаю…"):"Открываю Ассистента на стике…"):voice.error)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
@@ -609,6 +618,7 @@ struct StickVoiceSheet:View {
         }.padding()
         .task {
             await voice.start(home.d.host)
+            if !Task.isCancelled {Haptics.play(voice.error.isEmpty ? .success:.failure)}
             if !Task.isCancelled && voice.error.isEmpty {dismiss()}
         }
         .onChange(of:phase){_,phase in if phase == .background {voice.stop();dismiss()}}

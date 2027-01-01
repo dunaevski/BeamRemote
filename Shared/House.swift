@@ -188,7 +188,7 @@ struct Snapshot:Codable {
     var projectorPort:UInt16?
     var mediaUpdated:Date?
     var playbackClock:PlaybackClock?
-    var mediaExpiry:Date? {(mediaUpdated ?? updated)?.addingTimeInterval(projectorHost==nil ? 300:45)}
+    var mediaExpiry:Date? {(mediaUpdated ?? updated).map{PlaybackClock.expiry(playbackClock,playing:playing==true,from:$0)}}
     func fresh(at date:Date)->Snapshot {
         var row=self
         if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil;row.playbackClock=nil}
@@ -225,8 +225,13 @@ struct Snapshot:Codable {
         return nil
         #endif
     }
+    // Without a shared container each process keeps its own copy. The widget gets one from WidgetRelay.
+    static var store:UserDefaults {
+        if let shared,shared.data(forKey:"snapshots") != nil {return shared}
+        return .standard
+    }
     static var rooms:[Snapshot] {
-        guard let data=shared?.data(forKey:"snapshots") else{return []}
+        guard let data=store.data(forKey:"snapshots") else{return []}
         return (try? JSONDecoder().decode([Snapshot].self,from:data)) ?? []
     }
     func url(_ command:String="open",_ argument:String="")->URL {

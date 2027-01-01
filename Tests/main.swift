@@ -183,6 +183,11 @@ precondition(Array(StickIME.voicePacket(31))==[5,242,1,2,8,31])
 precondition(Array(StickIME.voicePacket(31,end:true))==[5,130,2,2,8,31])
 let sample=StickIME.voicePacket(31,audio:Data(repeating:1,count:8192))
 precondition(sample.count==8203 && sample.suffix(8192)==Data(repeating:1,count:8192))
+precondition(ProjectorMic.script.utf8.count<1018)
+let micMocks="grep(){ [ \"$1\" = -q ] && [ \"$2\" = package: ]; }\npm(){ :; }\nsetsid(){ echo STARTED; }\n"
+precondition(!shellReply(micMocks+ProjectorMic.script,Data()).contains("STARTED"))
+// The stick expects big-endian samples.
+precondition(Array(StickIME.voicePacket(1,audio:Data([1,2,3,4])).suffix(4))==[2,1,4,3])
 let direct=ProjectorInput("Hello TV 123")!
 precondition(direct.ascii && direct.bytes==Data("Hello TV 123".utf8))
 precondition(!direct.pasteScript(size:10).contains("Hello") && direct.pasteScript(size:10).contains("BEAM_ASCII=1"))
@@ -190,9 +195,6 @@ let cyrillic=ProjectorInput("Привет, мир!")!
 precondition(!cyrillic.ascii && !cyrillic.pasteScript(size:10).contains("Привет"))
 precondition(ProjectorInput("")==nil && ProjectorInput("a\0b")==nil && ProjectorInput(String(repeating:"я",count:257))==nil)
 precondition(ProjectorInput("100%s")?.ascii==false)
-let assistantScript=ProjectorCommand.assistant.script(preferProjectivy:false)
-precondition(assistantScript.contains("intent.action.ASSIST ") && assistantScript.contains("mCurrentFocus="))
-precondition(!assistantScript.contains("VOICE_ASSIST") && !assistantScript.contains("keyevent 231") && assistantScript.utf8.count<1024)
 print("Projector text paths, IME focus and Android TV voice packets OK")
 
 func testAPK()throws {
@@ -403,9 +405,9 @@ var recentMedia=Snapshot.empty
 recentMedia.media="Episode"
 recentMedia.playing=true
 recentMedia.mediaUpdated=Date(timeIntervalSince1970:1000)
-recentMedia.updated=Date(timeIntervalSince1970:1299)
+recentMedia.updated=Date(timeIntervalSince1970:2799)
 precondition(recentMedia.fresh(at:recentMedia.updated!).media=="Episode")
-let stale=recentMedia.fresh(at:Date(timeIntervalSince1970:1300))
+let stale=recentMedia.fresh(at:Date(timeIntervalSince1970:2800))
 precondition(stale.media==nil && stale.playing==nil && stale.device==recentMedia.device)
 print("Android playback selection and widget title expiry OK")
 for host in ["127.0.0.1","172.32.0.1","192.168.1.1:80","10.0.0.1/","10.0.0.1@host","10.0.0.01","10.0.0.256","10.1",""] {
@@ -474,7 +476,7 @@ precondition(projectorPlayback("org.smarttube.stable",tubeSession.replacingOccur
 precondition(projectorPlayback("org.smarttube.stable",tubeSession.components(separatedBy:"metadata")[0])?.clock != nil)
 recentMedia.playbackClock=tube.clock
 let savedMedia=try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(recentMedia))
-precondition(savedMedia.playbackClock==tube.clock && savedMedia.fresh(at:Date(timeIntervalSince1970:1300)).playbackClock==nil)
+precondition(savedMedia.playbackClock==tube.clock && savedMedia.fresh(at:Date(timeIntervalSince1970:2800)).playbackClock==nil)
 print("Projector focus, fallback, playback position and widget clock expiry OK")
 
 let oldTube=tubePaused.replacingOccurrences(of:"position=159578",with:"position=162073").replacingOccurrences(of:"updated=1692819",with:"updated=1928824")
@@ -498,7 +500,7 @@ automaticWidget.mediaUpdated=start
 automaticWidget.updated=start.addingTimeInterval(44)
 let restoredWidget=try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(automaticWidget))
 precondition(restoredWidget.projectorPort==5555 && restoredWidget.projectorHost==automaticWidget.projectorHost)
-let expiredWidget=restoredWidget.fresh(at:start.addingTimeInterval(45))
+let expiredWidget=restoredWidget.fresh(at:start.addingTimeInterval(1800))
 precondition(expiredWidget.media==nil && expiredWidget.playing==nil && expiredWidget.playbackClock==nil)
 print("Projector session commands, stopped playback and automatic widget expiry OK")
 precondition(clock.seekTarget(forward:false,at:start.addingTimeInterval(2))==54)
@@ -564,6 +566,45 @@ precondition(GroupPermission.allowed("group.test",profile:wrappedProfile)==true)
 precondition(GroupPermission.allowed("group.other",profile:wrappedProfile)==false)
 precondition(GroupPermission.allowed("group.test",profile:Data())==nil)
 print("Live Activity autostart, dismissal and signed profile group checks OK")
+
+let filmStart=Date(timeIntervalSince1970:5000)
+let film=PlaybackClock(elapsed:600,duration:4200,rate:1,stamp:filmStart)
+precondition(PlaybackClock.expiry(film,playing:true,from:filmStart.addingTimeInterval(600))==filmStart.addingTimeInterval(3600))
+precondition(PlaybackClock.expiry(film,playing:false,from:filmStart)==filmStart.addingTimeInterval(1800))
+precondition(PlaybackClock.expiry(PlaybackClock(elapsed:0,duration:90000,rate:1,stamp:filmStart),playing:true,from:filmStart)==filmStart.addingTimeInterval(28800))
+
+// The widget must receive the remote without an App Group, and nobody else may read it.
+let relayID="0F8C2C52-52A0-4D0A-9D2B-0B8E7C0F1A11"
+let appFolder=URL(fileURLWithPath:"/private/var/containers/Bundle/Application/"+relayID+"/Beam.app")
+let relayKey=WidgetRelay.key(appFolder)!
+let extensionKey=WidgetRelay.key(appFolder.appendingPathComponent("PlugIns/BeamWidgets.appex"))!
+precondition(relayKey==extensionKey && WidgetRelay.key(URL(fileURLWithPath:"/Applications/Beam.app"))==nil)
+let strangerKey=WidgetRelay.key(URL(fileURLWithPath:"/var/containers/Bundle/Application/"+UUID().uuidString+"/Beam.app"))!
+let relayed=WidgetState(rooms:[automaticWidget],room:automaticWidget.id.uuidString)
+let sealed=WidgetRelay.seal(relayed,relayKey)!
+precondition(WidgetRelay.open(sealed,extensionKey)?.rooms.first?.media==automaticWidget.media)
+precondition(WidgetRelay.open(sealed,strangerKey)==nil && WidgetRelay.open(sealed.dropLast(),relayKey)==nil)
+precondition(sealed.range(of:Data((automaticWidget.media ?? "?").utf8))==nil)
+let relayPorts:[UInt16]=[47731,47732]
+let relay=RelayServer(relayKey,ports:relayPorts)
+let relayCheck1=await WidgetRelay.fetch(extensionKey,ports:relayPorts)
+precondition(relayCheck1==nil)
+relay.publish(relayed)
+var received:WidgetState?
+for _ in 0..<20 {
+    received=await WidgetRelay.fetch(extensionKey,ports:relayPorts)
+    if received != nil {break}
+    try await Task.sleep(nanoseconds:50_000_000)
+}
+precondition(received?.room==relayed.room && received?.rooms.first?.projectorHost==automaticWidget.projectorHost)
+let relayCheck2=await WidgetRelay.fetch(strangerKey,ports:relayPorts)
+precondition(relayCheck2==nil)
+relay.restart()
+try await Task.sleep(nanoseconds:300_000_000)
+let relayCheck3=await WidgetRelay.fetch(extensionKey,ports:relayPorts)
+precondition(relayCheck3 != nil)
+relay.stop()
+print("Widget relay without an App Group, encryption and film expiry OK")
 
 precondition(RemoteTools.webLink(URL(string:"https://example.org/watch?a=1&b=2")!) != nil)
 for bad in ["file:///tmp/video","https://user:pass@example.org/","javascript:alert(1)","ftp://example.org/file"] {

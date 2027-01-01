@@ -3,7 +3,9 @@ import UIKit
 import ImageIO
 
 @main struct BeamApp: App {
-    var body: some Scene { WindowGroup { Console() } }
+    var body: some Scene {
+        WindowGroup { Console() }.commands { RemoteCommands() }
+    }
 }
 
 struct Shortcut: Identifiable {
@@ -156,12 +158,13 @@ struct Console:View {
     @StateObject private var home=Home.shared
     @Environment(\.scenePhase) private var phase
     @Namespace private var selection
-    @State private var power=false
-    @State private var playerSheet=false
-    @State private var sleepSheet=false
-    @State private var general=false
-    @State private var settings=false
-    @State private var feedback=0
+    @ObservedObject private var panels=Panels.shared
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var keyboardActive:Bool
+    @State private var finger:CGPoint?
+    @State private var swiped:String?
+    @State private var tilt:String?
     @GestureState private var touching=false
     @State private var padTask:Task<Void,Never>?
     @State private var padID:UUID?
@@ -170,95 +173,141 @@ struct Console:View {
     @State private var origin=CGSize.zero
     private var surface:Color {Color(uiColor:.secondarySystemGroupedBackground)}
     private var touch:Bool {home.d.touch}
-    private func press(_ cmd:String){feedback += 1;home.press(cmd)}
-    var body:some View {
-        VStack(spacing:0){
-            header
-            GeometryReader { geo in
-                ScrollView {
-                    VStack(spacing:14){
-                        if !home.showWakeButton && !home.sourceNotice.isEmpty {sourceMessage}
-                        if let console=home.console {
-                            gameSession(console)
-                        } else if home.projectorWaiting || home.stickConnecting {
-                            RemoteSkeleton(sections:home.d.sections.filter{!home.d.disabled.contains($0)},
-                                           padHeight:min(320,max(178,geo.size.height-380)))
-                        } else if home.d.kind == .stick && !home.ready {
-                            ContentUnavailableView {
-                                Label("Стик не подключён",systemImage:"wifi.slash")
-                            } description:{Text(home.status)} actions:{
-                                Button("Повторить подключение"){home.connect()}
-                                Button("Параметры стика"){settings=true}
-                            }.frame(minHeight:max(240,geo.size.height-30))
-                        } else if home.showWakeButton {
-                            wakeButton.frame(maxWidth:.infinity,minHeight:max(240,geo.size.height-30))
-                        } else if home.projectorOffline && home.d.kind == .projector {
-                            ContentUnavailableView {
-                                Label("Проектор недоступен",systemImage:"wifi.slash")
-                            } description:{
-                                Text("Проверьте питание проектора и подключение к Wi-Fi.")
-                            } actions:{
-                                Button("Повторить подключение"){home.connect()}
-                            }.frame(minHeight:max(240,geo.size.height-30))
-                        } else {
-                            if !home.ready && !(home.d.kind == .projector && validIP(home.d.host)) {
-                                Button { settings=true } label:{
-                                    Label(home.status == "Подключение…" ? home.status:"Настроить подключение",systemImage:"network").font(.subheadline)
-                                        .frame(maxWidth:.infinity,minHeight:44).background(surface,in:Capsule())
-                                }
-                            }
-                            inputTools
-                            pad.frame(height:min(320,max(178,geo.size.height - 380)))
-                            ForEach(home.d.sections,id:\.self){section in
-                                if !home.d.disabled.contains(section) {
-                                    switch section {
-                                    case "Громкость":audio
-                                    case "Приложения":strip
-                                    case "Кнопки":actions
-                                    default:EmptyView()
-                                    }
-                                }
-                            }
+    private func press(_ cmd:String,_ feel:Haptics.Feel = .key){Haptics.play(feel);home.press(cmd)}
+    private var wide:Bool {width == .regular}
+    private var idle:Bool {phase == .active && !panels.settings && !panels.general && !home.showLibrary}
+    private var layout:some View {
+        Group {
+            if wide {
+                NavigationSplitView {
+                    Sidebar(home:home).navigationSplitViewColumnWidth(min:240,ideal:290,max:340)
+                } detail:{
+                    NavigationStack {remote}
+                        .focusable().focusEffectDisabled().focused($keyboardActive)
+                        .onKeyPress(keys:[.upArrow,.downArrow,.leftArrow,.rightArrow],phases:[.down,.repeat]){key in
+                            hardwareKey(key.key == .upArrow ? "up":key.key == .downArrow ? "down":key.key == .leftArrow ? "left":"right")
                         }
-                    }.frame(maxWidth:510).padding(.horizontal,18).padding(.bottom,20).frame(maxWidth:.infinity)
-                }.scrollBounceBehavior(.basedOnSize)
+                        .onKeyPress(.return){hardwareKey("enter")}
+                        .onKeyPress(.space){hardwareKey("play")}
+                        .onKeyPress(.escape){hardwareKey("back")}
+                        .onAppear{keyboardActive=true}
+                }.navigationSplitViewStyle(.balanced)
+            } else {
+                NavigationStack {remote.safeAreaInset(edge:.bottom){dock}}
             }
         }
+    }
+    private func hardwareKey(_ command:String)->SwiftUI.KeyPress.Result {
+        guard idle,home.console==nil,home.inputPanel==nil,!panels.open else{return .ignored}
+        home.press(command);return .handled
+    }
+    private var remote:some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing:16){
+                    if !home.showWakeButton && !home.sourceNotice.isEmpty {sourceMessage}
+                    content(geo.size)
+                }.frame(maxWidth:columns(geo.size) ? 980:510).padding(.horizontal,wide ? 28:18)
+                .padding(.top,wide ? 16:6).padding(.bottom,20).frame(maxWidth:.infinity)
+            }.scrollBounceBehavior(.basedOnSize)
+        }
         .background(Color(uiColor:.systemGroupedBackground).ignoresSafeArea())
-        .safeAreaInset(edge:.bottom){dock}
-        .sensoryFeedback(.selection,trigger:feedback)
-        .onAppear{UIApplication.shared.isIdleTimerDisabled = phase == .active;if !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}}
-        .task(id:phase == .active && !settings && !general && !home.showLibrary) {
-            if phase == .active && !settings && !general && !home.showLibrary {await home.followProjector()}
+        .navigationBarTitleDisplayMode(.inline).toolbar{toolbar}
+    }
+    private func columns(_ size:CGSize)->Bool {wide && size.width>=680}
+    private func message(_ title:String,_ text:String,_ size:CGSize,settings:Bool=false)->some View {
+        ContentUnavailableView {
+            Label(title,systemImage:"wifi.slash")
+        } description:{Text(text)} actions:{
+            Button("Повторить подключение"){home.connect()}.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+            if settings {Button("Параметры стика"){panels.settings=true}}
+        }.frame(minHeight:max(240,size.height-30))
+    }
+    @ViewBuilder private func content(_ size:CGSize)->some View {
+        if let console=home.console {
+            gameSession(console).frame(maxWidth:510)
+        } else if home.projectorWaiting || home.stickConnecting {
+            RemoteSkeleton(sections:home.d.sections.filter{!home.d.disabled.contains($0)},padHeight:padHeight(size)).frame(maxWidth:510)
+        } else if home.d.kind == .stick && !home.ready {
+            message("Стик не подключён",home.status,size,settings:true)
+        } else if home.showWakeButton {
+            wakeButton.frame(maxWidth:.infinity,minHeight:max(240,size.height-30))
+        } else if home.projectorOffline && home.d.kind == .projector {
+            message("Проектор недоступен","Проверьте питание проектора и подключение к Wi-Fi.",size)
+        } else if columns(size) {
+            HStack(alignment:.top,spacing:32) {
+                VStack(spacing:16) {
+                    connection;inputTools;pad.frame(height:padHeight(size))
+                    sections{$0 != "Приложения"}
+                }.frame(maxWidth:420)
+                VStack(spacing:20) {
+                    if home.media != nil {NowPlayingCard(home:home,large:true){panels.player=true}}
+                    sections{$0=="Приложения"}
+                }.frame(maxWidth:.infinity)
+            }
+        } else {
+            connection
+            if home.media != nil {NowPlayingCard(home:home){panels.player=true}}
+            inputTools
+            pad.frame(height:padHeight(size))
+            sections{_ in true}
+        }
+    }
+    private func padHeight(_ size:CGSize)->CGFloat {
+        columns(size) ? min(380,max(240,size.height-330)):min(320,max(210,size.height-(home.media==nil ? 396:490)))
+    }
+    @ViewBuilder private func sections(_ include:@escaping (String)->Bool)->some View {
+        ForEach(home.d.sections.filter{include($0) && !home.d.disabled.contains($0)},id:\.self){section in
+            switch section {
+            case "Громкость":audio
+            case "Приложения":if wide {appGrid} else {strip}
+            case "Кнопки":actions
+            default:EmptyView()
+            }
+        }
+    }
+    @ViewBuilder private var connection:some View {
+        if !home.ready && !(home.d.kind == .projector && validIP(home.d.host)) {
+            Button{panels.settings=true}label:{
+                Label(home.status == "Подключение…" ? home.status:"Настроить подключение",systemImage:"network")
+                    .font(.subheadline.weight(.medium)).frame(maxWidth:.infinity,minHeight:46)
+            }.buttonStyle(KeyStyle(shape:Capsule()))
+        }
+    }
+    var body:some View {
+        layout
+        .onAppear{Haptics.prepare();UIApplication.shared.isIdleTimerDisabled = phase == .active;if !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}}
+        .task(id:idle) {
+            if idle {await home.followProjector()}
         }
         .onDisappear{UIApplication.shared.isIdleTimerDisabled=false}
         .onChange(of:phase){_,value in
             UIApplication.shared.isIdleTimerDisabled = value == .active
             if value != .active {home.endHold()}
-            if value == .active && !settings && !general && !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}
+            if value == .active && !panels.settings && !panels.general && !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}
             if value == .background {home.leaveForeground()}
         }
         .onOpenURL { url in
             guard url.scheme=="beamremote" else{return}
             if url.host=="remote" {
-                home.showLibrary=false;general=false;settings=false;playerSheet=false;sleepSheet=false;home.closeInput()
+                home.showLibrary=false;panels.close();home.closeInput()
                 return
             }
             if url.host=="projector",let host=Snapshot.localHost(url.lastPathComponent),
                let device=home.dockDevices.first(where:{$0.kind == .projector && $0.host==host}) {
-                general=false;settings=false;home.showLibrary=false;home.select(device.id)
+                panels.general=false;panels.settings=false;home.showLibrary=false;home.select(device.id)
                 return
             }
             guard url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
-            general=false;settings=false;home.showLibrary=false;home.select(device.id)
+            panels.general=false;panels.settings=false;home.showLibrary=false;home.select(device.id)
         }
         .onChange(of:home.d.host){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.d.adbPort){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.d.id){_,_ in home.checkPlayerDevice();APKTransfer.shared.reset()}
         .onChange(of:home.consoleID){_,_ in home.checkPlayerDevice();APKTransfer.shared.reset()}
         .onChange(of:home.keyboardRequest){_,_ in
-            if home.d.kind.automaticKeyboard && home.consoleID==nil && phase == .active && !settings && !general && !home.showLibrary && home.inputPanel==nil {
+            if home.d.kind.automaticKeyboard && home.consoleID==nil && idle && home.inputPanel==nil {
                 home.openPanel(.keyboard)
             }
         }
@@ -272,68 +321,57 @@ struct Console:View {
                     .presentationDetents(panel == .keyboard ? [.height(180),.large]:[.medium,.large])
             }
         }
-        .sheet(isPresented:$playerSheet){ExpandedPlayer(home:home).presentationDetents([.medium,.large])}
-        .sheet(isPresented:$sleepSheet){SleepPanel(home:home,device:home.d).presentationDetents([.medium,.large])}
-        .sheet(isPresented:$general){SettingsScreen(home:home)}
-        .sheet(isPresented:$settings){
+        .sheet(isPresented:$panels.player){ExpandedPlayer(home:home).presentationDetents([.medium,.large])}
+        .sheet(isPresented:$panels.sleep){SleepPanel(home:home,device:home.d).presentationDetents([.medium,.large])}
+        .sheet(isPresented:$panels.general){SettingsScreen(home:home)}
+        .sheet(isPresented:$panels.settings){
             if let console=home.console {DeviceEditor(home:home,value:console)}
             else {RemoteSettings(home:home)}
         }
         .sheet(isPresented:$home.showLibrary){Library(home:home)}
-        .confirmationDialog("Питание · "+home.d.name,isPresented:$power,titleVisibility:.visible){
-            if home.d.kind == .apple { Button("Разбудить"){press("wake")} }
-            if home.d.projectorADB {Button("Таймер сна"){sleepSheet=true}}
-            Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power")}
-            Button("Отмена",role:.cancel){}
-        }
+        .onChange(of:home.warning){_,text in if !text.isEmpty {Haptics.play(.failure)}}
         .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning=""}})){
             Button("Закрыть",role:.cancel){home.warning=""}
         } message:{Text(home.warning)}
     }
     private var wakeButton:some View {
-        Button {
-            feedback += 1
-            home.wakeProjector()
-        } label:{
+        Button {home.wakeProjector()} label:{
             VStack(spacing:20){
-                ZStack {
-                    Circle().fill(Color.accentColor.opacity(0.12))
-                    Image(systemName:"power").font(.system(size:52,weight:.medium))
-                }.frame(width:128,height:128).background(.regularMaterial,in:Circle())
+                Image(systemName:"power").font(.system(size:52,weight:.medium)).foregroundStyle(Color.accentColor)
+                    .frame(width:136,height:136).keyFace(Circle())
                 Text("Включить проектор").font(.title3.weight(.semibold))
             }
-        }.accessibilityHint("Через Apple TV")
+        }.buttonStyle(TileStyle()).accessibilityHint("Через Apple TV")
+        .simultaneousGesture(TapGesture().onEnded{Haptics.play(.hold)})
     }
     private var inputTools:some View {
         HStack(spacing:10){
             tool("keyboard","Клавиатура"){home.openPanel(.keyboard)}
-            tool("playpause.fill","Пауза или продолжение"){press("play")}
-            tool("mic.fill",home.d.kind == .stick ? "Google Ассистент":home.d.kind == .apple ? "Siri":"Голосовой поиск"){home.assistant()}
+            tool("playpause.fill","Пауза или продолжение"){home.press("play")}
+            tool("mic.fill",home.d.kind == .stick ? "Google Ассистент":home.d.kind == .apple ? "Siri":home.d.kind == .projector ? "Поиск в SmartTube":"Голосовой поиск"){home.assistant()}
                 .contextMenu{
                     if home.d.kind == .stick || home.d.kind == .apple {
                         Button{home.openPanel(.search)}label:{Label("Поиск диктовкой",systemImage:"magnifyingglass")}
                     } else if home.d.kind == .projector {
-                        Button{home.openPanel(.smartTube)}label:{Label("Поиск в SmartTube",systemImage:"play.rectangle")}
-                        Button{home.nativeAssistant()}label:{Label("Помощник проектора",systemImage:"mic.fill")}
+                        Button{home.openPanel(.search)}label:{Label("Поиск в Google",systemImage:"magnifyingglass")}
                     }
                 }
         }
     }
     private func tool(_ icon:String,_ label:String,_ action:@escaping ()->Void)->some View {
         Button(action:action){
-            Image(systemName:icon).font(.title3.weight(.medium))
-                .frame(maxWidth:.infinity,minHeight:46).background(surface,in:Capsule())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+            Image(systemName:icon).font(.title3.weight(.medium)).frame(maxWidth:.infinity,minHeight:50)
+        }.buttonStyle(KeyStyle(shape:Capsule())).accessibilityLabel(label)
     }
     private var sourceMessage:some View {
-        HStack(alignment:.top){
-            VStack(alignment:.leading,spacing:6){
-                Text(home.sourceNotice).font(.footnote).fixedSize(horizontal:false,vertical:true)
-            }
-            Spacer()
-            Button{home.sourceNotice=""}label:{Image(systemName:"xmark.circle.fill").frame(width:36,height:36)}
-                .accessibilityLabel("Закрыть")
-        }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:16))
+        HStack(spacing:12){
+            Image(systemName:"info.circle.fill").foregroundStyle(Color.accentColor)
+            Text(home.sourceNotice).font(.footnote).fixedSize(horizontal:false,vertical:true)
+                .frame(maxWidth:.infinity,alignment:.leading)
+            Button{withAnimation{home.sourceNotice=""}}label:{Image(systemName:"xmark").font(.footnote.bold()).frame(width:36,height:36)}
+                .buttonStyle(TileStyle()).foregroundStyle(.secondary).accessibilityLabel("Закрыть")
+        }.padding(.leading,16).padding(.trailing,8).padding(.vertical,6)
+        .background(surface,in:RoundedRectangle(cornerRadius:20,style:.continuous))
     }
     private func gameSession(_ console:Device)->some View {
         VStack(spacing:18){
@@ -358,59 +396,52 @@ struct Console:View {
             }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
         }
     }
-    private var header:some View {
-        HStack {
-            Button{general=true}label:{Image(systemName:"gearshape.fill").frame(width:44,height:44)}
-                .buttonStyle(.plain).accessibilityLabel("Общие настройки")
-            VStack(spacing:3){
-                Button{settings=true}label:{
-                    VStack(spacing:3){
-                    Text(home.room.name).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    HStack(spacing:5){
-                        Text(home.console?.name ?? home.d.name).font(.headline).lineLimit(1)
+    private var subtitle:String {
+        if let console=home.console {return home.room.name+" · HDMI "+String(console.input)}
+        if home.stickConnecting {return "Подключаюсь к стику…"}
+        if home.projectorWaiting {return home.wakeStatus.isEmpty ? "Подключаюсь к проектору…":home.wakeStatus}
+        guard home.ready else{return home.room.name}
+        return home.room.name+" · "+(home.current.isEmpty ? "Подключено":home.current)
+    }
+    @ToolbarContentBuilder private var toolbar:some ToolbarContent {
+        // On iPad the leading edge belongs to the sidebar button.
+        ToolbarItem(placement:wide ? .topBarTrailing:.topBarLeading) {
+            Button{panels.general=true}label:{Label("Общие настройки",systemImage:"gearshape")}
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*),wide {ToolbarSpacer(.fixed,placement:.topBarTrailing)}
+        #endif
+        ToolbarItem(placement:.principal) {
+            Button{panels.settings=true}label:{
+                VStack(spacing:1) {
+                    HStack(spacing:4) {
+                        Text(home.console?.name ?? home.d.name).font(.headline)
                         Image(systemName:"chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                     }
-                    }.frame(maxWidth:.infinity).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
-                VStack(spacing:3) {
-                    if home.projectorWaiting || home.stickConnecting {
-                        Text(home.stickConnecting ? "Подключаюсь к стику…":(home.wakeStatus.isEmpty ? "Подключаюсь к проектору…":home.wakeStatus))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    } else if home.console==nil && !home.ready && home.loading {
-                        BeamSkeleton().frame(width:104,height:10).padding(.vertical,2)
-                    } else if home.console==nil && home.ready {
-                        Text(home.media ?? home.projectorMediaStatus ?? (home.current.isEmpty ? "Подключено":home.current))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        if let clock=home.playbackClock {
-                            TimelineView(.periodic(from:.now,by:1)){tick in
-                                Text(clock.label(at:tick.date)).monospacedDigit()
-                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            }
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).contentTransition(.opacity)
+                }.lineLimit(1).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHint("Настройки устройства")
+        }
+        ToolbarItem(placement:.topBarTrailing) {
+            if home.console==nil && !home.projectorWaiting && !home.stickConnecting && !home.showWakeButton {
+                if home.d.kind == .ya {
+                    Button{home.connect()}label:{Label("Обновить",systemImage:"arrow.clockwise")}
+                } else {
+                    Button{panels.power=true}label:{Label("Питание",systemImage:"power")}.tint(.red)
+                        .confirmationDialog("Питание · "+home.d.name,isPresented:$panels.power,titleVisibility:.visible){
+                            if home.d.kind == .apple {Button("Разбудить"){press("wake",.confirm)}}
+                            if home.d.projectorADB {Button("Таймер сна"){panels.sleep=true}}
+                            Button(home.d.kind == .apple ? "Режим сна":"Переключить питание",role:.destructive){press("power",.hold)}
+                            Button("Отмена",role:.cancel){}
                         }
-                    }
-                }.contentShape(Rectangle()).onTapGesture {
-                    if home.media != nil && home.console==nil {playerSheet=true} else {settings=true}
                 }
-            }.frame(maxWidth:.infinity,minHeight:48)
-            if home.console != nil {
-                Color.clear.frame(width:44,height:44)
-            } else if home.projectorWaiting || home.stickConnecting {
-                BeamSkeleton(radius:18).frame(width:36,height:36).padding(4)
-            } else if home.showWakeButton {
-                Color.clear.frame(width:44,height:44)
-            } else if home.d.kind != .ya {
-                Button {power=true} label:{Image(systemName:"power").foregroundStyle(.red).frame(width:44,height:44)}
-                    .accessibilityLabel("Питание")
-            } else {
-                Button {home.connect()} label:{Image(systemName:"arrow.clockwise").frame(width:44,height:44)}
-                    .accessibilityLabel("Обновить")
             }
-        }.font(.title3).padding(.horizontal,12).padding(.vertical,8)
+        }
     }
     private func resetPad(){
         padTask?.cancel();padTask=nil
         if let id=padID {home.endHold(id)}
-        padID=nil;padHeld=false;moved=false;origin = .zero
+        padID=nil;padHeld=false;moved=false;origin = .zero;finger=nil
     }
     private func startPad(){
         guard padTask==nil,!moved,home.d.kind == .apple || home.d.kind == .stick else{return}
@@ -419,126 +450,153 @@ struct Console:View {
         padTask=Task { @MainActor in
             try? await Task.sleep(nanoseconds:420_000_000)
             guard !Task.isCancelled,padID==id else{return}
-            feedback += 1;padHeld=true
+            Haptics.play(.hold);padHeld=true
             home.beginHold("enter",id:id)
         }
     }
-    private var pad:some View {
-        ZStack {
-            RoundedRectangle(cornerRadius:32,style:.continuous).fill(surface)
-            if touch {
-                ZStack {
-                    VStack {
-                        Image(systemName:"chevron.compact.up")
-                        Spacer()
-                        HStack {
-                            Image(systemName:"chevron.compact.left")
-                            Spacer()
-                            Image(systemName:"hand.draw").font(.largeTitle).foregroundStyle(Color.accentColor)
-                            Spacer()
-                            Image(systemName:"chevron.compact.right")
-                        }
-                        Spacer()
-                        Image(systemName:"chevron.compact.down")
-                    }.font(.title2).foregroundStyle(.secondary).padding(16)
-                    VStack {
-                        Spacer()
-                        Text(padHeld ? "Удержание OK":"Касание для OK").font(.caption).foregroundStyle(.secondary)
-                    }.padding(.bottom,42)
-                }.contentShape(Rectangle())
-                .highPriorityGesture(DragGesture(minimumDistance:0,coordinateSpace:.local)
-                    .updating($touching){_,state,_ in state=true}
-                    .onChanged { v in
-                        startPad()
-                        guard !padHeld else{return}
-                        if max(abs(v.translation.width),abs(v.translation.height)) >= 14 {padTask?.cancel()}
-                        let x = v.translation.width - origin.width
-                        let y = v.translation.height - origin.height
-                        if max(abs(x),abs(y)) >= 35 {
-                            moved = true; origin = v.translation
-                            press(abs(x) > abs(y) ? (x > 0 ? "right":"left") : (y > 0 ? "down":"up"))
-                        }
-                    }.onEnded { v in
-                        if !padHeld && !moved && max(abs(v.translation.width),abs(v.translation.height)) < 14 { press("enter") }
-                        resetPad()
-                    })
-                .onChange(of:touching){_,active in if !active {resetPad()}}
-                .onChange(of:home.d.id){_,_ in resetPad()}
-                .onChange(of:phase){_,state in if state != .active {resetPad()}}
-                .onDisappear{resetPad()}
-                .accessibilityElement(children:.ignore).accessibilityLabel("Тачпад")
-                .accessibilityAddTraits(.isButton).accessibilityAction { press("enter") }
-                .accessibilityHint("Для навигации выберите стрелки")
-            } else {
-                Circle().fill(Color.primary.opacity(0.07)).frame(width:200,height:200)
-                VStack(spacing:4) {
-                    direction("up","Вверх")
-                    HStack(spacing:10) {
-                        direction("left","Влево")
-                        Text("OK").font(.headline)
-                            .frame(width:64,height:64).background(surface,in:Circle()).shadow(color:.black.opacity(0.12),radius:3,y:2).remoteKey("enter","OK",home)
-                        direction("right","Вправо")
-                    }
-                    direction("down","Вниз")
-                }
-            }
-            VStack {
-                HStack {
-                    Spacer()
-                    Button { home.edit { $0.touch.toggle() }; moved = false; origin = .zero } label: {
-                        #if os(iOS)
-                        Image(systemName:touch ? "dpad":"hand.draw").font(.title3).frame(width:48,height:48)
-                        #else
-                        Text(touch ? "Стрелки":"Тачпад").font(.caption).padding(10)
-                        #endif
-                    }.accessibilityLabel(touch ? "Показать стрелки":"Показать тачпад")
-                }
-                Spacer()
-            }.padding(4)
+    private func edge(_ key:String)->some View {
+        Image(systemName:"chevron.compact."+key)
+            .foregroundStyle(swiped==key ? AnyShapeStyle(Color.accentColor):AnyShapeStyle(.tertiary))
+            .scaleEffect(swiped==key ? 1.5:1).animation(.snappy(duration:0.18),value:swiped)
+    }
+    private func swipe(_ key:String){
+        press(key,.swipe);swiped=key
+        Task { @MainActor in
+            try? await Task.sleep(for:.milliseconds(160))
+            if swiped==key {swiped=nil}
         }
     }
-    private func direction(_ key:String,_ title:String) -> some View {
-        Image(systemName:"chevron."+key).font(.title2.bold()).frame(width:58,height:48).remoteKey(key,title,home)
+    private var trackpad:some View {
+        ZStack {
+            VStack {
+                edge("up");Spacer()
+                HStack {edge("left");Spacer();edge("right")}
+                Spacer();edge("down")
+            }.font(.title).padding(16)
+            Text(padHeld ? "Удержание OK":"Касание — OK").font(.caption).foregroundStyle(.tertiary)
+                .opacity(finger==nil || padHeld ? 1:0)
+            GeometryReader { _ in
+                if let finger {
+                    Circle().fill(RadialGradient(colors:[Color.accentColor.opacity(padHeld ? 0.6:0.38),.clear],center:.center,startRadius:0,endRadius:64))
+                        .frame(width:128,height:128).scaleEffect(padHeld ? 1.3:1).position(finger).transition(.opacity)
+                }
+            }.allowsHitTesting(false).animation(.easeOut(duration:0.18),value:finger==nil).animation(.snappy,value:padHeld)
+        }
+        .background(Color(uiColor:.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius:36,style:.continuous))
+        .shadow(color:.black.opacity(0.06),radius:5,y:2)
+        .contentShape(Rectangle())
+        .highPriorityGesture(DragGesture(minimumDistance:0,coordinateSpace:.local)
+            .updating($touching){_,state,_ in state=true}
+            .onChanged { v in
+                finger=v.location
+                startPad()
+                guard !padHeld else{return}
+                if max(abs(v.translation.width),abs(v.translation.height)) >= 14 {padTask?.cancel()}
+                let x = v.translation.width - origin.width
+                let y = v.translation.height - origin.height
+                if max(abs(x),abs(y)) >= 35 {
+                    moved = true; origin = v.translation
+                    swipe(abs(x) > abs(y) ? (x > 0 ? "right":"left") : (y > 0 ? "down":"up"))
+                }
+            }.onEnded { v in
+                if !padHeld && !moved && max(abs(v.translation.width),abs(v.translation.height)) < 14 {press("enter",.confirm)}
+                resetPad()
+            })
+        .onChange(of:touching){_,active in if !active {resetPad()}}
+        .onChange(of:home.d.id){_,_ in resetPad()}
+        .onChange(of:phase){_,state in if state != .active {resetPad()}}
+        .onDisappear{resetPad()}
+        .accessibilityElement(children:.ignore).accessibilityLabel("Тачпад")
+        .accessibilityAddTraits(.isButton).accessibilityAction {press("enter",.confirm)}
+        .accessibilityHint("Для навигации выберите стрелки")
     }
-    private func keyButton(_ key:String,_ symbol:String,_ title:String) -> some View {
-        Image(systemName:symbol).font(.title3.weight(.medium))
-            .frame(maxWidth:.infinity,minHeight:52).background(surface,in:Capsule())
-            .remoteKey(key,title,home)
+    private var ring:some View {
+        GeometryReader { geo in
+            let side=min(geo.size.width,geo.size.height),shift=side*0.36
+            ZStack {
+                Color.clear.keyFace(Circle())
+                direction("up","Вверх",0)
+                direction("right","Вправо",1)
+                direction("down","Вниз",2)
+                direction("left","Влево",3)
+                ForEach(["up","right","down","left"],id:\.self){key in
+                    Image(systemName:"chevron."+key).font(.title2.weight(.semibold))
+                        .foregroundStyle(tilt==key ? Color.accentColor:Color.primary)
+                        .offset(x:key=="left" ? -shift:key=="right" ? shift:0,y:key=="up" ? -shift:key=="down" ? shift:0)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+                RemoteKey(key:"enter",title:"OK",home:home,shape:Circle(),feel:.confirm){lit in
+                    Text("OK").font(.title3.weight(.semibold))
+                        .frame(width:side*Wedge.hole*0.9,height:side*Wedge.hole*0.9).keyFace(Circle(),lit:lit,raised:true)
+                }
+            }
+            .frame(width:side,height:side)
+            .rotation3DEffect(.degrees(tilt==nil || reduceMotion ? 0:7),
+                axis:(x:tilt=="up" ? 1:tilt=="down" ? -1:0,y:tilt=="left" ? -1:tilt=="right" ? 1:0,z:0),perspective:0.5)
+            .animation(.spring(duration:0.3,bounce:0.35),value:tilt)
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+    private var pad:some View {
+        ZStack(alignment:.topTrailing) {
+            if touch {trackpad} else {ring}
+            Button {
+                Haptics.play(.choose)
+                withAnimation(.snappy){home.edit{$0.touch.toggle()}}
+                moved=false;origin = .zero
+            } label:{
+                Image(systemName:touch ? "dpad":"hand.draw").font(.title3).foregroundStyle(.secondary)
+                    .frame(width:48,height:48).contentShape(Rectangle()).contentTransition(.symbolEffect(.replace))
+            }.buttonStyle(TileStyle()).padding(4).accessibilityLabel(touch ? "Показать стрелки":"Показать тачпад")
+        }
+    }
+    private func direction(_ key:String,_ title:String,_ turn:Double)->some View {
+        RemoteKey(key:key,title:title,home:home,shape:Wedge(turn:turn),onPress:{down in
+            if down {tilt=key} else if tilt==key {tilt=nil}
+        }){lit in Wedge(turn:turn).fill(Color.accentColor.opacity(lit ? 0.32:0))}
+    }
+    private func roundKey(_ key:String,_ symbol:String,_ title:String,_ size:CGFloat=56)->some View {
+        RemoteKey(key:key,title:title,home:home,shape:Circle()){lit in
+            Image(systemName:symbol).font(.title3.weight(.semibold)).frame(width:size,height:size).keyFace(Circle(),lit:lit)
+        }
     }
     private var actions:some View {
         HStack(spacing:6){
             ForEach(home.d.buttons.filter{!home.d.disabled.contains($0.rawValue)}){key in
                 if key == .patchwall {
-                    Button {home.patchWall()} label:{
-                        Image(systemName:key.symbol).font(.title3.weight(.semibold))
-                            .foregroundStyle(Color.orange)
-                            .frame(width:50,height:50).background(surface,in:Circle()).frame(maxWidth:.infinity)
-                    }.accessibilityLabel(key.title)
+                    Button{home.patchWall()}label:{
+                        Image(systemName:key.symbol).font(.title3.weight(.semibold)).frame(width:56,height:56)
+                    }.buttonStyle(KeyStyle(shape:Circle())).foregroundStyle(Color.orange)
+                    .frame(maxWidth:.infinity).accessibilityLabel(key.title)
                 } else {
-                    if home.d.kind == .stick || home.d.kind == .projector {
-                        Image(systemName:key.symbol).font(.title3.weight(.semibold))
-                            .frame(width:50,height:50).background(surface,in:Circle())
-                            .remoteKey(key.id,key.title,home).frame(maxWidth:.infinity)
-                    } else {
-                        keyButton(key.id,home.d.kind == .apple && key == .home ? "tv":key.symbol,key.title)
-                    }
+                    roundKey(key.id,home.d.kind == .apple && key == .home ? "tv":key.symbol,key.title).frame(maxWidth:.infinity)
                 }
             }
         }
     }
+    private var volumeLevel:Double? {
+        let parts=home.volume.split(separator:"/").compactMap{Double($0.trimmingCharacters(in:.whitespaces))}
+        guard parts.count==2,parts[1]>0 else{return nil}
+        return min(1,max(0,parts[0]/parts[1]))
+    }
     private var audio:some View {
-        HStack{
-            keyButton("volumedown","minus","Тише")
-            VStack(spacing:2){
+        HStack(spacing:14){
+            roundKey("volumedown","minus","Тише",52)
+            VStack(spacing:7){
                 if home.waitingForVolume && home.volume.isEmpty {
                     BeamSkeleton().frame(width:110,height:14).accessibilityLabel("Загрузка громкости")
                 } else {
-                    Text(home.volume.isEmpty ? "Громкость":"Громкость · "+home.volume).font(.subheadline.weight(.semibold))
+                    HStack(spacing:6) {
+                        Image(systemName:"speaker.wave.2.fill",variableValue:volumeLevel ?? 1).foregroundStyle(.secondary)
+                        Text(home.volume.isEmpty ? "Громкость":home.volume).monospacedDigit().contentTransition(.numericText())
+                    }.font(.subheadline.weight(.semibold))
+                    if let volumeLevel {
+                        ProgressView(value:volumeLevel).tint(.accentColor).accessibilityHidden(true)
+                    }
                 }
-                Text(home.d.name).font(.caption).foregroundStyle(.secondary)
-            }.layoutPriority(1)
-            keyButton("volumeup","plus","Громче")
-        }.padding(.horizontal,6).background(surface,in:Capsule())
+            }.frame(maxWidth:.infinity).animation(.snappy,value:home.volume)
+            roundKey("volumeup","plus","Громче",52)
+        }.padding(6).background(Color.primary.opacity(0.05),in:Capsule())
     }
     private var dock:some View {
         let items=home.dockDevices
@@ -564,7 +622,7 @@ struct Console:View {
     private func dockRow(_ items:[Device],_ active:UUID,compact:Bool)->some View {
         HStack(spacing:0){
             ForEach(items){item in
-                Button{home.activate(item)}label:{
+                Button{Haptics.play(.choose);home.activate(item)}label:{
                     VStack(spacing:1){
                         SourceIcon(kind:item.kind,returning:item.kind == .projector && active != item.id)
                             .scaleEffect(0.86).frame(height:29)
@@ -581,7 +639,7 @@ struct Console:View {
                             selectedSurface.matchedGeometryEffect(id:"source",in:selection)
                         }
                     }.contentShape(Capsule())
-                }.buttonStyle(.plain).id(item.id)
+                }.buttonStyle(TileStyle()).id(item.id)
                 .accessibilityLabel(item.kind == .projector && active != item.id ? "Вернуться на проектор":item.name+(item.input>0 ? ", HDMI "+String(item.input):""))
                 .accessibilityAddTraits(active==item.id ? .isSelected:[])
             }
@@ -597,9 +655,31 @@ struct Console:View {
         Capsule().fill(Color.accentColor.opacity(0.2))
         #endif
     }
-    private var strip:some View {
-        let waiting=home.loading && (home.visibleTiles.isEmpty || (home.d.kind == .stick && home.apps.isEmpty))
-        return VStack(alignment:.leading,spacing:4){
+    private func open(_ tile:Tile){Haptics.play(.key);home.launch(tile)}
+    private var appsLoading:Bool {home.loading && (home.visibleTiles.isEmpty || (home.d.kind == .stick && home.apps.isEmpty))}
+    private var appGrid:some View {
+        VStack(alignment:.leading,spacing:12){
+            appHeader
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:92,maximum:120),spacing:12)],spacing:18) {
+                if appsLoading {
+                    ForEach(0..<12,id:\.self){_ in BeamSkeleton(radius:17).frame(width:78,height:78)}
+                }
+                ForEach(appsLoading ? []:home.visibleTiles){tile in
+                    Button{open(tile)}label:{
+                        VStack(spacing:6) {
+                            AppArt(device:home.d,tile:tile,width:78)
+                            Text(tile.name).font(.caption).lineLimit(1).foregroundStyle(.primary)
+                        }.frame(maxWidth:.infinity)
+                    }.buttonStyle(TileStyle()).hoverEffect(.lift)
+                    .contextMenu{
+                        Button{withAnimation{home.toggleVisibility(tile)}}label:{Label("Скрыть с пульта",systemImage:"eye.slash")}
+                    }
+                }
+            }
+        }
+    }
+    @ViewBuilder private var appHeader:some View {
+        let waiting=appsLoading
             HStack(spacing:16){
                 Text("Приложения").font(.headline)
                 Spacer()
@@ -614,26 +694,31 @@ struct Console:View {
             }
             APKStatus(home:home)
             if home.d.kind == .stick && !home.d.usesADB && (try? Vault.read(home.d.id.uuidString))==nil {
-                Button("Только недавние · подключить список"){settings=true}.font(.footnote)
+                Button("Только недавние · подключить список"){panels.settings=true}.font(.footnote)
             } else if home.tiles.isEmpty && !waiting {
                 Text(home.d.kind == .stick ? "Откройте приложение на стике или подключите Beam TV.":"Список пока пуст").font(.footnote).foregroundStyle(.secondary)
             }
             if !waiting && !home.tiles.isEmpty && home.visibleTiles.isEmpty {
                 Button("Все приложения скрыты · показать список"){home.showLibrary=true}.font(.footnote)
             }
+    }
+    private var strip:some View {
+        let waiting=appsLoading
+        return VStack(alignment:.leading,spacing:4){
+            appHeader
             ScrollView(.horizontal,showsIndicators:false){
                 LazyHStack(spacing:12){
                     if waiting {AppStripSkeleton()} else if home.loading {BeamSkeleton(radius:15).frame(width:69,height:69)}
                     ForEach(waiting ? []:home.visibleTiles){tile in
-                        Button {home.launch(tile)} label:{
+                        Button {open(tile)} label:{
                             AppArt(device:home.d,tile:tile,width:69)
-                        }.buttonStyle(.plain).accessibilityLabel(tile.name)
+                        }.buttonStyle(TileStyle()).accessibilityLabel(tile.name)
                         .contextMenu{
                             Button{withAnimation{home.toggleVisibility(tile)}}label:{Label("Скрыть с пульта",systemImage:"eye.slash")}
                         }
                     }
                 }
-            }
+            }.contentMargins(.horizontal,18,for:.scrollContent).padding(.horizontal,-18)
         }
     }
 }
@@ -681,7 +766,6 @@ struct AppArt:View {
         return images
     }()
     private var placeholderColor:Color {
-        guard device.kind == .stick else{return .secondary}
         let colors:[Color]=[.blue,.orange,.teal,.indigo,.green,.pink,.purple,.red]
         let index=tile.id.utf8.reduce(0){($0 &* 31 &+ Int($1)) % colors.count}
         return colors[index]
@@ -689,9 +773,7 @@ struct AppArt:View {
     private var imageID:String {device.id.uuidString+tile.id+(tile.icon ?? "")+imageSource.artRevision}
     var body:some View {
         Group {
-            if device.kind == .apple,let art=SystemAppArt(tile.id) {
-                art
-            } else if let image {
+            if let image {
                 ZStack {
                     // Extend wide TV artwork to the corners without cropping its logo.
                     if image.size.width > image.size.height*1.15 {
@@ -701,15 +783,18 @@ struct AppArt:View {
                     Image(uiImage:image).resizable().scaledToFit()
                 }.frame(width:width,height:width)
                     .clipShape(RoundedRectangle(cornerRadius:width*0.22,style:.continuous))
+            } else if device.kind == .apple,let art=SystemAppArt(tile.id) {
+                art
             } else if fetchingID==imageID || (device.kind == .projector && imageSource.loadingCovers && tile.icon?.isEmpty != false) {
                 BeamSkeleton(radius:width*0.22).frame(width:width,height:width)
             } else {
                 Image(systemName:AppIconFetcher.builtInSymbols[tile.id] ?? Shortcut.observed(tile.id).symbol)
-                    .font(.system(size:width*0.6)).foregroundStyle(placeholderColor)
+                    .font(.system(size:width*0.42,weight:.semibold)).foregroundStyle(.white)
+                    .frame(width:width,height:width)
+                    .background(placeholderColor.gradient,in:RoundedRectangle(cornerRadius:width*0.22,style:.continuous))
             }
         }.frame(width:width,height:width).contentShape(Rectangle())
         .task(id:imageID){
-            if device.kind == .apple && SystemAppArt(tile.id) != nil {return}
             let request=imageID
             let key=request as NSString
             image=Self.cache.object(forKey:key)
@@ -851,24 +936,15 @@ struct Library:View {
     }
 }
 
-extension View {
-    @ViewBuilder func beamGlass()->some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0,*) {self.glassEffect(.regular,in:Capsule())}
-        else {self.background(.ultraThinMaterial,in:Capsule())}
-        #else
-        self.background(.ultraThinMaterial,in:Capsule())
-        #endif
-    }
-    fileprivate func remoteKey(_ key:String,_ title:String,_ home:Home)->some View {
-        modifier(KeyGesture(key:key,title:title,home:home))
-    }
-}
-
-private struct KeyGesture:ViewModifier {
+/// A key with its own hold action. SwiftUI buttons only report a finished tap.
+private struct RemoteKey<S:Shape,Content:View>:View {
     let key:String
     let title:String
     @ObservedObject var home:Home
+    let shape:S
+    var feel=Haptics.Feel.key
+    var onPress:(Bool)->Void={_ in}
+    @ViewBuilder let content:(Bool)->Content
     @GestureState private var down=false
     @State private var token:UUID?
     @State private var held=false
@@ -882,10 +958,12 @@ private struct KeyGesture:ViewModifier {
         else if tap {home.press(key)}
         held=false
     }
-    func body(content:Content)->some View {
-        content.contentShape(Rectangle()).scaleEffect(down ? 0.9:1)
-            .foregroundStyle(down ? Color.accentColor:Color.primary)
-            .sensoryFeedback(.selection,trigger:down){_,new in new}
+    var body:some View {
+        Lit(pressed:down,content:content).contentShape(shape)
+            .onChange(of:down){_,now in
+                if now {Haptics.play(feel)}
+                onPress(now)
+            }
             .gesture(DragGesture(minimumDistance:0)
                 .updating($down){_,state,_ in state=true}
                 .onChanged{_ in
@@ -908,7 +986,7 @@ private struct KeyGesture:ViewModifier {
                             prepared?.cancel()
                             return
                         }
-                        held=true
+                        held=true;Haptics.play(.hold)
                         home.beginHold(key,id:id,prepared:prepared)
                     }
                 }
@@ -1092,6 +1170,47 @@ struct SourceIcon:View {
     }
 }
 
+/// What is playing, with the same controls as the system player.
+private struct NowPlayingCard:View {
+    @ObservedObject var home:Home
+    var large=false
+    let open:()->Void
+    private func times(_ clock:PlaybackClock,_ date:Date)->some View {
+        VStack(alignment:.leading,spacing:4) {
+            if let total=clock.duration,total>0,let now=clock.position(at:date) {ProgressView(value:min(total,max(0,now)),total:total)}
+            Text(clock.label(at:date)).font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+    var body:some View {
+        let side:CGFloat=large ? 72:48
+        HStack(spacing:12) {
+            Button(action:open){
+                HStack(spacing:12) {
+                    if let tile=home.tiles.first(where:{$0.name==home.current}) {AppArt(device:home.d,tile:tile,width:side)}
+                    else {
+                        Image(systemName:"play.rectangle.fill").font(large ? .largeTitle:.title2).foregroundStyle(Color.accentColor)
+                            .frame(width:side,height:side).background(Color.accentColor.opacity(0.14),in:RoundedRectangle(cornerRadius:side*0.22,style:.continuous))
+                    }
+                    VStack(alignment:.leading,spacing:large ? 8:4) {
+                        Text(home.media ?? "").font(large ? .headline:.subheadline.weight(.semibold)).lineLimit(large ? 2:1)
+                        if let clock=home.playbackClock {
+                            TimelineView(.periodic(from:.now,by:1)){times(clock,$0.date)}
+                        } else {Text(home.current.isEmpty ? home.d.name:home.current).font(.caption).foregroundStyle(.secondary)}
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }.contentShape(Rectangle())
+            }.buttonStyle(TileDim()).accessibilityHint("Открыть плеер")
+            Button{home.press("play")}label:{
+                Image(systemName:home.playing==true ? "pause.fill":"play.fill").font(.title3)
+                    .contentTransition(.symbolEffect(.replace)).frame(width:44,height:44)
+            }.buttonStyle(KeyStyle(shape:Circle(),raised:true)).accessibilityLabel(home.playing==true ? "Пауза":"Продолжить")
+        }.padding(large ? 16:10)
+        .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:24,style:.continuous))
+    }
+}
+private struct TileDim:ButtonStyle {
+    func makeBody(configuration:Configuration)->some View {configuration.label.opacity(configuration.isPressed ? 0.55:1)}
+}
+
 private struct ExpandedPlayer:View {
     @ObservedObject var home:Home
     @Environment(\.dismiss) private var dismiss
@@ -1134,18 +1253,18 @@ private struct ExpandedPlayer:View {
                             .accessibilityLabel("Назад")
                         Button {home.press("play")} label:{
                             Image(systemName:home.playing==true ? "pause.fill":"play.fill")
-                                .font(.largeTitle).frame(width:68,height:68).background(.quaternary,in:Circle())
+                                .font(.largeTitle).contentTransition(.symbolEffect(.replace)).frame(width:76,height:76)
                         }.accessibilityLabel(home.playing==true ? "Пауза":"Продолжить")
                         Button {send("forward")} label:{Image(systemName:home.d.kind == .apple ? "goforward.10":"forward.fill").frame(width:48,height:48)}
                             .accessibilityLabel("Вперёд")
-                    }.font(.title2).buttonStyle(.plain).disabled(busy || home.media==nil)
+                    }.font(.title2).buttonStyle(KeyStyle(shape:Circle())).disabled(busy || home.media==nil)
                     HStack {
-                        Button {home.press("volumedown")} label:{Image(systemName:"minus").frame(width:52,height:44)}
+                        Button {home.press("volumedown")} label:{Image(systemName:"minus").frame(width:60,height:44)}.accessibilityLabel("Тише")
                         Spacer()
                         Text(home.volume.isEmpty ? "Громкость":home.volume).font(.subheadline)
                         Spacer()
-                        Button {home.press("volumeup")} label:{Image(systemName:"plus").frame(width:52,height:44)}
-                    }.background(.quaternary,in:Capsule()).buttonStyle(.plain)
+                        Button {home.press("volumeup")} label:{Image(systemName:"plus").frame(width:60,height:44)}.accessibilityLabel("Громче")
+                    }.padding(4).background(Color.primary.opacity(0.05),in:Capsule()).buttonStyle(KeyStyle(shape:Capsule()))
                     HStack {
                         if !home.availableRates.isEmpty {
                             Menu("Скорость") {

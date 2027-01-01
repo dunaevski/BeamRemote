@@ -62,6 +62,42 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>BFED0000000000000000D001</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>App/Design.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>BFED0000000000000000D002</key>
+		<dict>
+			<key>fileRef</key>
+			<string>BFED0000000000000000D001</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>BFED0000000000000000D003</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>App/Sidebar.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>BFED0000000000000000D004</key>
+		<dict>
+			<key>fileRef</key>
+			<string>BFED0000000000000000D003</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>000000000000000000000005</key>
 		<dict>
 			<key>isa</key>
@@ -638,6 +674,31 @@
 			<key>isa</key>
 			<string>PBXBuildFile</string>
 		</dict>
+		<key>BFED0000000000000000D005</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Shared/Relay.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>BFED0000000000000000D006</key>
+		<dict>
+			<key>fileRef</key>
+			<string>BFED0000000000000000D005</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
+		<key>BFED0000000000000000D007</key>
+		<dict>
+			<key>fileRef</key>
+			<string>BFED0000000000000000D005</string>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+		</dict>
 		<key>000000000000000000000045</key>
 		<dict>
 			<key>isa</key>
@@ -754,6 +815,8 @@
 			<array>
 				<string>000000000000000000000004</string>
 				<string>BFED00000000000000000004</string>
+				<string>BFED0000000000000000D002</string>
+				<string>BFED0000000000000000D004</string>
 				<string>000000000000000000000006</string>
 				<string>000000000000000000000008</string>
 				<string>00000000000000000000000A</string>
@@ -787,6 +850,7 @@
 				<string>000000000000000000000042</string>
 				<string>000000000000000000000044</string>
 				<string>000000000000000000000046</string>
+				<string>BFED0000000000000000D006</string>
 				<string>000000000000000000000048</string>
 				<string>0000000000000000000003EE</string>
 				<string>0000000000000000000003EF</string>
@@ -847,7 +911,7 @@
 				<key>SWIFT_VERSION</key>
 				<string>5.0</string>
 				<key>TARGETED_DEVICE_FAMILY</key>
-				<string>1</string>
+				<string>1,2</string>
 			</dict>
 			<key>isa</key>
 			<string>XCBuildConfiguration</string>
@@ -873,7 +937,7 @@
 				<key>SWIFT_VERSION</key>
 				<string>5.0</string>
 				<key>TARGETED_DEVICE_FAMILY</key>
-				<string>1</string>
+				<string>1,2</string>
 			</dict>
 			<key>isa</key>
 			<string>XCBuildConfiguration</string>
@@ -979,6 +1043,7 @@
 				<string>000000000000000000000059</string>
 				<string>00000000000000000000005A</string>
 				<string>00000000000000000000005B</string>
+				<string>BFED0000000000000000D007</string>
 				<string>000000000000000000000B10</string>
 				<string>000000000000000000000B11</string>
 				<string>000000000000000000000B12</string>
@@ -1037,7 +1102,7 @@
 				<key>SWIFT_VERSION</key>
 				<string>5.0</string>
 				<key>TARGETED_DEVICE_FAMILY</key>
-				<string>1</string>
+				<string>1,2</string>
 			</dict>
 			<key>isa</key>
 			<string>XCBuildConfiguration</string>
@@ -1067,7 +1132,7 @@
 				<key>SWIFT_VERSION</key>
 				<string>5.0</string>
 				<key>TARGETED_DEVICE_FAMILY</key>
-				<string>1</string>
+				<string>1,2</string>
 			</dict>
 			<key>isa</key>
 			<string>XCBuildConfiguration</string>
@@ -1137,6 +1202,8 @@
 			<array>
 				<string>000000000000000000000003</string>
 				<string>BFED00000000000000000003</string>
+				<string>BFED0000000000000000D001</string>
+				<string>BFED0000000000000000D003</string>
 				<string>000000000000000000000005</string>
 				<string>000000000000000000000007</string>
 				<string>000000000000000000000009</string>
@@ -1170,6 +1237,7 @@
 				<string>000000000000000000000041</string>
 				<string>000000000000000000000043</string>
 				<string>000000000000000000000045</string>
+				<string>BFED0000000000000000D005</string>
 				<string>000000000000000000000047</string>
 				<string>00000000000000000000004A</string>
 				<string>00000000000000000000004C</string>

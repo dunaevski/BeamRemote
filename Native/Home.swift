@@ -213,8 +213,13 @@ import ItsytvCore
     }
     func widgetVolume(_ device:Device,_ action:String)async throws {
         if device.kind == .projector {
-            // Complete the HTTP request within the intent lifetime even without a shared container.
-            try await ProjectorVolume.send(device.host,action)
+            let lease=UIApplication.shared.beginBackgroundTask(withName:"Beam volume")
+            ProjectorVolume.post(device.host,action) { sent in
+                Task { @MainActor in
+                    if !sent {BeamLog.add("widget: volume failed")}
+                    UIApplication.shared.endBackgroundTask(lease)
+                }
+            }
             scheduleWidgetMedia(device)
             return
         }
@@ -250,6 +255,10 @@ import ItsytvCore
             guard let id=UUID(uuidString:value),let r=house.rooms.first(where:{$0.active?.id==device.id}),
                   Self.inputs(r).contains(where:{$0.id==id}) else{return}
             await input(id)?.value
+            return
+        }
+        if action=="refresh" {
+            await widgetRefresh(device)
             return
         }
         let launch=action=="launch"
@@ -304,7 +313,10 @@ import ItsytvCore
         if let cached,let h=try? JSONDecoder().decode(House.self,from:cached),h.valid {house=h}
         else {house=House.migrated()}
         for s in Snapshot.rooms {widgetData[s.id]=s}
-        if let existing=Activity<BeamPlayer>.activities.first {
+        let players=Activity<BeamPlayer>.activities.filter{$0.activityState == .active || $0.activityState == .stale}
+        if let existing=players.first(where:{$0.attributes.deviceID==d.id}) ?? players.first {
+            // A crash can leave more than one player. Only one of them receives updates.
+            for extra in players where extra.id != existing.id {Task {await extra.end(nil,dismissalPolicy:.immediate)}}
             observePlayer(existing)
             checkPlayerDevice()
         }
@@ -348,6 +360,26 @@ import ItsytvCore
                 if !playerBusy {_=await refreshPlayback(device,token)}
             }
         }
+    }
+    // The app holds the approved keys, so the widget never asks the TV for access by itself.
+    private func widgetRefresh(_ device:Device)async {
+        if d.id != device.id {select(device.id)}
+        guard d.id==device.id,consoleID==nil else{return}
+        if device.projectorADB || device.usesADB {
+            for _ in 0..<10 {
+                if mediaClient==nil && adb==nil {break}
+                try? await Task.sleep(nanoseconds:200_000_000)
+            }
+            guard d.id==device.id else{return}
+            _=await refreshPlayback(device,epoch,readPanel:needsDuration)
+        } else {
+            if !ready {connect()}
+            for _ in 0..<32 {
+                if d.id != device.id || (ready && (device.kind != .apple || media != nil)) {break}
+                try? await Task.sleep(nanoseconds:200_000_000)
+            }
+        }
+        if d.id==device.id {snapshot(ready || media != nil)}
     }
     private var mediaTimer:Task<Void,Never>?
     private var mediaClient:StickADB?
@@ -422,7 +454,7 @@ import ItsytvCore
             let position=item?.clock?.position(at:now) ?? -1
             let clockChanged=playbackClock?.rate != item?.clock?.rate || playbackClock?.duration != item?.clock?.duration
                 || abs(previous-position) > (item?.playing==true ? 4:0)
-            let changed=statusChanged || (device.projectorADB && clockChanged) || media != item?.title || playing != item?.playing || (Snapshot.shared != nil && widgetData[room.id]?.media != item?.title)
+            let changed=statusChanged || (device.projectorADB && clockChanged) || media != item?.title || playing != item?.playing || widgetData[room.id]?.media != item?.title
             media=item?.title;playing=item?.playing;playbackClock=item?.clock
             if changed || (item != nil && (mediaDate?.timeIntervalSinceNow ?? -90) < (device.projectorADB ? -25:-60)) {
                 mediaDate=Date()
@@ -450,16 +482,29 @@ import ItsytvCore
         guard device.projectorADB || device.usesADB else{return}
         mediaTimer=Task { [weak self] in
             var delay:UInt64=2
+            var micAttempts=device.projectorADB ? 3:0
             while !Task.isCancelled {
                 do {try await Task.sleep(nanoseconds:delay*1_000_000_000)} catch {return}
                 guard let self,token==self.epoch else{return}
                 delay=self.ready ? await self.refreshPlayback(device,token):2
+                if device.projectorADB && !self.ready {micAttempts=3}
+                if micAttempts>0,self.ready,delay==5 {
+                    micAttempts=await self.startRemoteMic(device,token) ? 0:micAttempts-1
+                }
             }
         }
     }
+    // A projector restart stops the helper of the remote's microphone key.
+    private func startRemoteMic(_ device:Device,_ token:Int)async->Bool {
+        guard token==epoch,mediaClient==nil,adb==nil,inputPanel==nil,consoleID==nil,
+              let client=try? StickADB(device,background:true) else{return false}
+        mediaClient=client
+        defer {if mediaClient===client {mediaClient=nil}}
+        do {try await client.startRemoteMic();return true} catch {return false}
+    }
     private var widgetReload:Task<Void,Never>?
     func snapshot(_ online:Bool=false){
-        guard let prefs=Snapshot.shared else{return}
+        let prefs=Snapshot.shared ?? .standard
         let list=house.rooms.compactMap { r -> Snapshot? in
             guard let device=r.active else{return nil}
             let previous=widgetData[r.id]
@@ -478,13 +523,19 @@ import ItsytvCore
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}
                 s.updated=Date()
-                if online && game==nil {
+                // An ADB player has not answered yet, for example right after connecting.
+                let waiting=media==nil && mediaDate==nil && projectorMediaStatus==nil && (device.projectorADB || device.usesADB)
+                if online && game==nil && !waiting {
                     s.media=media;s.playing=playing
                     s.playbackClock=playbackClock
                     if device.projectorADB {
                         if let projectorMediaStatus {s.status=projectorMediaStatus}
                     }
                     s.mediaUpdated=device.kind == .apple ? s.updated:mediaDate
+                } else if game==nil && !projectorOffline,let old=previous,old.target==device.id,old.projectorHost==s.projectorHost {
+                    // Reconnecting must not erase the title from the widget.
+                    s.media=old.media;s.playing=old.playing
+                    s.mediaUpdated=old.mediaUpdated ?? old.updated;s.playbackClock=old.playbackClock
                 }
             } else if let old=widgetData[r.id],old.target==device.id,old.projectorHost==s.projectorHost,old.projectorPort==s.projectorPort {
                 s.status=old.status;s.updated=old.updated
@@ -496,6 +547,7 @@ import ItsytvCore
         }
         prefs.set(try? JSONEncoder().encode(list),forKey:"snapshots")
         prefs.set(room.id.uuidString,forKey:"lastRoom")
+        WidgetFeed.publish(WidgetState(rooms:list,room:room.id.uuidString))
         // Coalesce rapid volume changes so reloading the widget does not interrupt taps.
         if !online || volumeWorker==nil {
             WidgetCenter.shared.reloadTimelines(ofKind:"BeamRoom")
@@ -705,7 +757,7 @@ import ItsytvCore
                 } else if self.d.kind == .ya && self.ready {self.helper("status")}
                 if self.d.kind == .apple {
                     let last=self.widgetData[self.room.id]
-                    if Snapshot.shared != nil && self.ready && (last?.media != self.media || last?.playing != self.playing || last?.status != (self.current.isEmpty ? self.status:self.current) || (last?.updated?.timeIntervalSinceNow ?? -90) < -60) {
+                    if self.ready && (last?.media != self.media || last?.playing != self.playing || last?.status != (self.current.isEmpty ? self.status:self.current) || (last?.updated?.timeIntervalSinceNow ?? -90) < -60) {
                         self.snapshot(self.ready)
                     }
                 }
@@ -1161,8 +1213,13 @@ enum InputPanel:String,Identifiable {
 extension Home {
     func assistant(){
         BeamLog.add(d.kind.rawValue+" mic: opened")
-        // The stick and Apple TV hear the iPhone directly. The projector gets a dictated search.
-        if (d.kind == .stick || d.kind == .apple) && console==nil {nativeAssistant()} else {openPanel(.search)}
+        // The stick and Apple TV hear the iPhone directly. Firmware keeps the projector's
+        // voice input closed to ADB, so it gets a dictated SmartTube search.
+        switch d.kind {
+        case .stick where console==nil,.apple where console==nil:nativeAssistant()
+        case .projector:openPanel(.smartTube)
+        default:openPanel(.search)
+        }
     }
     func searchTV(_ text:String,smartTube:Bool=false)async throws {
         guard console==nil,let request=TVSearchRequest(text) else{throw BeamError.message("Проверьте длину запроса.")}
@@ -1217,23 +1274,13 @@ extension Home {
     }
     func nativeAssistant(){
         guard console==nil else{return}
-        let device=d,token=epoch
-        switch device.kind {
+        switch d.kind {
         case .stick:
             guard ready else{warning="Подключите пульт стика.";return}
             openPanel(.stickVoice)
         case .apple:
             guard ready else{warning="Подключите Apple TV.";return}
             openPanel(.siriVoice)
-        case .projector:
-            Task {
-                if device.projectorADB {
-                    do {try await StickADB(device).projector(.assistant);return}
-                    catch {guard epoch==token else{return}}
-                }
-                let sent=await ProjectorKey.send(84,host:device.host,hold:false)
-                if !sent && token==epoch {warning="Помощник проектора недоступен. Нажмите микрофон для поиска Google."}
-            }
         default:break
         }
     }
@@ -1325,7 +1372,7 @@ extension Home {
         if playerSession != nil && (player?.attributes.deviceID != d.id || consoleID != nil) {closePlayer()}
     }
     private func playerContent(_ state:BeamPlayer.ContentState)->ActivityContent<BeamPlayer.ContentState> {
-        ActivityContent(state:state,staleDate:Date().addingTimeInterval(90))
+        ActivityContent(state:state,staleDate:PlaybackClock.expiry(state.clock,playing:state.playing,from:Date()))
     }
     private var playerTitle:String {String((media ?? "Воспроизведение").prefix(160))}
     private func startPlayerIfNeeded(){
@@ -1348,8 +1395,8 @@ extension Home {
     }
     private func syncPlayer(force:Bool=false)async {
         guard let playing else {
-            // MRP briefly has no queue during reconnection.
-            if d.kind == .apple {
+            // MRP and Android briefly have no session between videos.
+            if d.kind == .apple || UIApplication.shared.applicationState == .active {
                 if playerMissingSince==nil {playerMissingSince=Date()}
                 if (playerMissingSince?.timeIntervalSinceNow ?? 0) > -4 {return}
             }
@@ -1365,12 +1412,18 @@ extension Home {
         let now=Date()
         let delta=abs((state.clock?.position(at:now) ?? -1)-(old.clock?.position(at:now) ?? -1))
         if force || state.title != old.title || state.playing != old.playing || state.clock?.rate != old.clock?.rate ||
-            state.clock?.duration != old.clock?.duration || delta>2 || (activity.content.staleDate?.timeIntervalSinceNow ?? 0)<45 {
+            state.clock?.duration != old.clock?.duration || delta>2 || (activity.content.staleDate?.timeIntervalSinceNow ?? 0)<45 || activity.activityState == .stale {
             await activity.update(playerContent(state))
         }
     }
     func playerAction(_ session:UUID,_ command:String)async throws {
-        guard let activity=player,activity.attributes.session==session else{return}
+        guard let activity=player,activity.attributes.session==session else{
+            // A player left by an earlier launch has no owner. Remove it instead of ignoring taps.
+            for extra in Activity<BeamPlayer>.activities where extra.attributes.session==session {
+                await extra.end(nil,dismissalPolicy:.immediate)
+            }
+            return
+        }
         if command=="close" {
             autostart.dismiss(device:activity.attributes.deviceID,title:activity.content.state.title)
             closePlayer()

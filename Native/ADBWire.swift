@@ -136,23 +136,32 @@ enum ProjectorProbe {
     """
 }
 
+// The remote's microphone key starts com.xiaomi.voicecontrol. If the owner removed it, Android only
+// logs an error. This helper waits for that line and opens Google (key 219). It survives an ADB
+// disconnect but not a reboot, so Beam checks it after connecting. Keep it below 1024 bytes.
+enum ProjectorMic {
+    static let script="""
+    f=/data/local/tmp/.beam_mic
+    on() { grep -q beam_mic /proc/$(cat $f 2>/dev/null)/cmdline 2>/dev/null; }
+    if on; then echo BEAM_DONE; exit; fi
+    [ -d /system/app/VoiceControl ] || { echo BEAM_DONE; exit; }
+    pm list packages com.xiaomi.voicecontrol | grep -q package: && { echo BEAM_DONE; exit; }
+    setsid sh -c 'echo $$ >/data/local/tmp/.beam_mic
+    logcat -b system -v brief -T 1 -s ActivityManager:W | while read -r l; do
+    case "$l" in *mitv.voice.KEYDOWN*VoiceControlService*"not found"*) input keyevent 219;; esac
+    done' beam_mic </dev/null >/dev/null 2>&1 &
+    sleep 1
+    on && echo BEAM_DONE
+    """
+}
+
 // Only fixed projector actions are sent. The source number is a Xiaomi
 // ExternalSourceActivity input ID, not an Android key code.
 enum ProjectorCommand {
-    case recent, quickMenu, hdmi3, appSwitch, playback, mediaSession, assistant, home
+    case recent, quickMenu, hdmi3, appSwitch, playback, mediaSession, home
     func script(preferProjectivy:Bool)->String {
         switch self {
         case .home:return "input keyevent 3 && echo BEAM_DONE"
-        case .assistant:
-            // Android 6 Katniss has no VOICE_ASSIST and ignores key 231. Check its window.
-            return """
-            am start -W -a android.intent.action.ASSIST -n com.google.android.katniss/.search.SearchActivity >/dev/null 2>&1
-            for i in 1 2 3; do
-              if dumpsys window | grep 'mCurrentFocus=' | grep -q 'com[.]google[.]android[.]katniss/'; then echo BEAM_DONE; exit 0; fi
-              sleep 1
-            done
-            exit 1
-            """
         case .playback:
             // SmartTube handles KEYCODE_MEDIA_PLAY_PAUSE in its player.
             return """
@@ -245,7 +254,13 @@ struct StickIME {
     private(set) var voiceEnd:Int?
     private var lastField:Int?
     static func voicePacket(_ id:Int,audio:Data?=nil,end:Bool=false)->Data {
-        let contents=number(1,id)+(audio.map{bytes(2,Array($0))} ?? [])
+        // The TV reads 8 kHz samples as big-endian. Little-endian speech is never recognized.
+        let samples=audio.map{data->[UInt8] in
+            var out=Array(data)
+            for i in stride(from:0,to:out.count-1,by:2) {out.swapAt(i,i+1)}
+            return out
+        }
+        let contents=number(1,id)+(samples.map{bytes(2,$0)} ?? [])
         let body=bytes(end ? 32:(audio==nil ? 30:31),contents)
         return Data(varint(body.count)+body)
     }
@@ -512,6 +527,14 @@ struct PlaybackClock:Hashable,Codable {
         guard let elapsed else{return nil}
         let time=elapsed+max(0,date.timeIntervalSince(stamp))*rate
         return max(0,min(time,duration ?? time))
+    }
+    // iOS stops the app in the background, so a title outlives the last reply.
+    // A known film stays until its end, everything else for half an hour.
+    static func expiry(_ clock:PlaybackClock?,playing:Bool,from date:Date)->Date {
+        guard playing,let clock,clock.rate==1,let duration=clock.duration,let elapsed=clock.position(at:date) else{
+            return date.addingTimeInterval(1800)
+        }
+        return date.addingTimeInterval(min(28800,max(60,duration-elapsed)))
     }
     func seekTarget(forward:Bool,at date:Date)->Double? {
         guard let current=position(at:date) else{return nil}

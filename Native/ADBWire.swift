@@ -126,11 +126,28 @@ enum ProjectorCommand {
             else input keyevent 85 && echo BEAM_DONE; fi
             """
         case .mediaSession:
-            // Use an explicit action for an active YouTube session. Retrying
-            // the same action cannot undo a delayed pause like a second toggle.
+            // Match the foreground package before considering background playback.
+            // Keep the entire shell service below Android 6's 1024-byte limit.
             return """
             state() {
-              dumpsys media_session | grep -m 1 'state=PlaybackState' | sed 's/.*{state=//;s/[^0-9].*//'
+              f=$(dumpsys window | grep mCurrentFocus=)
+              f=${f%%/*}
+              f=${f##* }
+              dumpsys media_session | (
+                b=
+                while read -r l; do
+                  case "$l" in
+                    "Sessions Stack"*) break;;
+                    package=*) p=${l#package=};;
+                    state=PlaybackState*"{state="[236],*)
+                      s=${l#*\\{state=}
+                      s=${s%%,*}
+                      if [ -n "$p" ] && [ "$p" = "$f" ]; then echo "$s"; exit; fi
+                      [ "$s" = 3 ] && b=3;;
+                  esac
+                done
+                echo "$b"
+              )
             }
             case "$(state)" in
               3) action=pause; key=127; before=3 ;;
@@ -311,13 +328,14 @@ struct ProjectorInput {
         let file="/data/local/tmp/beam-"+UUID().uuidString+".dex"
         return """
         umask 077
-        trap 'rm -f \(file)' EXIT
-        dd bs=1 count=\(size) of=\(file) 2>/dev/null || exit 1
-        chmod 400 \(file) || exit 1
+        f=\(file)
+        trap 'rm -f "$f"' EXIT
+        dd bs=1 count=\(size) of="$f" 2>/dev/null || exit 1
+        chmod 400 "$f" || exit 1
         BEAM_INPUT=$(dd bs=1 count=\(bytes.count) 2>/dev/null; printf .)
         BEAM_INPUT=\u{24}{BEAM_INPUT%.}
         export BEAM_INPUT
-        result=$(BEAM_ASCII=\(ascii ? 1:0) CLASSPATH=\(file) app_process /system/bin BeamCatalog input 2>&1)
+        result=$(BEAM_ASCII=\(ascii ? 1:0) CLASSPATH="$f" app_process /system/bin BeamCatalog input 2>&1)
         case "$result" in
           *BEAM_NO_FIELD*) echo BEAM_NO_FIELD ;;
           *BEAM_UI_UNAVAILABLE*) echo BEAM_UI_UNAVAILABLE ;;
@@ -328,7 +346,10 @@ struct ProjectorInput {
           *BEAM_CLIP_READY*) echo BEAM_CLIP_READY ;;
           *BEAM_CLIP_DENIED*) echo BEAM_CLIP_DENIED ;;
           *) if [ \(ascii ? 1:0) = 1 ]; then
-               input text "$(printf '%s' "$BEAM_INPUT" | sed 's/ /%s/g')" && echo BEAM_DONE
+               x=$BEAM_INPUT
+               v=
+               while [ "$x" != "${x#* }" ]; do v="$v${x%% *}%s"; x=${x#* }; done
+               input text "$v$x" && echo BEAM_DONE
              else echo BEAM_CLIP_UNAVAILABLE; fi ;;
         esac
         """
@@ -450,26 +471,7 @@ struct AndroidPlayback:Equatable {
     let title:String
     let playing:Bool
     var clock:PlaybackClock?
-    var smartTube=false
-    static let panelQuery="""
-    if dumpsys window | grep mCurrentFocus= | grep -q 'org[.]smarttube[.]stable/'; then
-      uiautomator dump /proc/self/fd/1 2>/dev/null | grep -oE 'text="[0-9:]+" resource-id="org[.]smarttube[.]stable:id/(current_time|total_time)"'
-    fi
-    """
-    private static func panelSeconds(_ line:String)->Double? {
-        guard line.hasPrefix("text=\""),let end=line.dropFirst(6).firstIndex(of:"\"") else{return nil}
-        let parts=line[line.index(line.startIndex,offsetBy:6)..<end].split(separator:":",omittingEmptySubsequences:false)
-        guard (2...3).contains(parts.count),parts.allSatisfy({!$0.isEmpty && $0.count<=3 && $0.allSatisfy(\.isNumber)}),
-              parts.dropFirst().allSatisfy({(Int($0) ?? 60)<60}) else{return nil}
-        return parts.reduce(0){$0*60+(Double($1) ?? 0)}
-    }
-    mutating func reuseDuration(title previous:String?,clock old:PlaybackClock?) {
-        guard smartTube,title==previous,title != "Плеер не передал название",
-              let clock,clock.duration==nil,let duration=old?.duration,
-              let elapsed=clock.elapsed,elapsed<=duration else{return}
-        self.clock=PlaybackClock(elapsed:elapsed,duration:duration,rate:clock.rate,stamp:clock.stamp)
-    }
-    static func parse(_ reply:String,projector:Bool=false)->AndroidPlayback? {
+    static func parse(_ reply:String)->AndroidPlayback? {
         var rich:AndroidPlayback?
         for line in reply.split(whereSeparator:{$0.isNewline}) where line.hasPrefix("BEAM_MEDIA ") {
             let fields=line.split(separator:" ")
@@ -482,37 +484,59 @@ struct AndroidPlayback:Equatable {
             if running {return item}
             if rich==nil {rich=item}
         }
-        var panelPosition:Double?,panelDuration:Double?
+        var clock:PlaybackClock?
+        var active=true,playing:Bool?,paused:AndroidPlayback?
+        for line in reply.components(separatedBy:.newlines) {
+            let field=line.trimmingCharacters(in:.whitespaces)
+            if field.hasPrefix("active=") {
+                active = !field.hasPrefix("active=false")
+                playing=nil
+            } else if field.hasPrefix("state=") {
+                playing=nil
+                guard active,let start=field.range(of:"{state=") else{continue}
+                let state=field[start.upperBound...].prefix(while:{$0 != "," && $0 != " "})
+                if state=="3" || state.hasPrefix("PLAYING") {playing=true}
+                if state=="2" || state.hasPrefix("PAUSED") {playing=false}
+                func number(_ key:String)->Double? {
+                    guard let pos=field.range(of:key) else{return nil}
+                    return Double(field[pos.upperBound...].prefix(while:{"0123456789.-".contains($0)}))
+                }
+                clock=PlaybackClock(elapsed:number("position=").map{$0/1000},duration:nil,
+                                    rate:playing==true ? number("speed=") ?? 1:0)
+            } else if field.hasPrefix("metadata"),let running=playing {
+                playing=nil
+                guard let start=field.range(of:"description=") else{continue}
+                let parts=field[start.upperBound...].components(separatedBy:", ")
+                let names=parts.filter{!$0.isEmpty && $0 != "null"}
+                let title=names.joined(separator:", ")
+                guard !title.isEmpty else{continue}
+                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock)
+                if running {return item}
+                if paused==nil {paused=item}
+            }
+        }
+        return rich ?? paused
+    }
+
+    // Xiaomi Android 6 repeats the same sessions in a different order below Sessions Stack.
+    static func parseProjector(_ reply:String)->AndroidPlayback? {
         var uptime:Double?,focus:String?,package:String?
-        var active=true,background:AndroidPlayback?,paused:AndroidPlayback?
+        var background:AndroidPlayback?
         var pending:(playing:Bool,clock:PlaybackClock?)?
         var focused:AndroidPlayback?
         func finish(_ title:String="") {
             guard let state=pending else{return}
             pending=nil
-            guard projector || !title.isEmpty else{return}
-            var item=AndroidPlayback(title:title.isEmpty ? "Плеер не передал название":String(title.prefix(160)),
+            let item=AndroidPlayback(title:title.isEmpty ? "Плеер не передал название":String(title.prefix(160)),
                                      playing:state.playing,clock:state.clock)
-            if projector && focus != nil && package==focus {
-                item.smartTube=package=="org.smarttube.stable"
-                if item.smartTube,let current=panelPosition,let total=panelDuration,total>0,current<=total,
-                   let elapsed=state.clock?.elapsed,abs(current-elapsed)<=8 {
-                    item.clock=PlaybackClock(elapsed:min(total,elapsed),duration:total,rate:state.clock?.rate ?? 0)
-                }
-                if focused==nil || item.playing {focused=item}
-            } else if item.playing {
-                if background==nil {background=item}
-            } else if !projector && paused==nil {paused=item}
+            if focus != nil && package==focus {
+                if focused==nil {focused=item}
+            } else if state.playing && background==nil {background=item}
         }
-        // The stack repeats the sessions in another order on Android 6.
         for line in reply.components(separatedBy:.newlines) {
             let field=line.trimmingCharacters(in:.whitespaces)
-            if projector && field.hasPrefix("Sessions Stack") {break}
-            if field.hasSuffix("resource-id=\"org.smarttube.stable:id/current_time\"") {
-                panelPosition=panelSeconds(field)
-            } else if field.hasSuffix("resource-id=\"org.smarttube.stable:id/total_time\"") {
-                panelDuration=panelSeconds(field)
-            } else if field.hasPrefix("BEAM_UP ") {
+            if field.hasPrefix("Sessions Stack") {break}
+            if field.hasPrefix("BEAM_UP ") {
                 uptime=field.split(separator:" ").dropFirst().first.flatMap{Double($0)}
             } else if field.hasPrefix("mCurrentFocus="),let slash=field.firstIndex(of:"/") {
                 focus=field[..<slash].split(separator:" ").last.map(String.init)
@@ -520,15 +544,15 @@ struct AndroidPlayback:Equatable {
                 finish()
                 package=String(field.dropFirst(8))
             } else if field.hasPrefix("active=") {
-                finish()
-                active = !field.hasPrefix("active=false")
+                // Inactive SmartTube sessions are valid, including on pause in the foreground.
+                continue
             } else if field.hasPrefix("state=") {
                 finish()
-                guard projector || active,let start=field.range(of:"{state=") else{continue}
+                guard let start=field.range(of:"{state=") else{continue}
                 let state=field[start.upperBound...].prefix(while:{$0 != "," && $0 != " "})
                 let running=state=="3" || state.hasPrefix("PLAYING")
                 let buffering=state=="6" || state.hasPrefix("BUFFERING")
-                guard running || state=="2" || state.hasPrefix("PAUSED") || (projector && buffering) else{continue}
+                guard running || state=="2" || state.hasPrefix("PAUSED") || buffering else{continue}
                 func number(_ key:String)->Double? {
                     guard let pos=field.range(of:key) else{return nil}
                     return Double(field[pos.upperBound...].prefix(while:{"0123456789.-".contains($0)}))
@@ -546,7 +570,7 @@ struct AndroidPlayback:Equatable {
             }
         }
         finish()
-        return focused ?? background ?? rich ?? paused
+        return focused ?? background
     }
 }
 

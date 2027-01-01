@@ -65,14 +65,8 @@ struct SettingsScreen:View {
                 }
                 Section {
                     LabeledContent("Общая группа",value:Snapshot.shared==nil ? "Недоступна":"Доступна Beam")
-                    ForEach(home.dockDevices.filter{$0.kind == .projector && validIP($0.host)}){projector in
-                        LabeledContent(projector.name,value:projector.host).textSelection(.enabled)
-                        if let port=projector.adbPort,port>0 {
-                            LabeledContent("Порт ADB",value:String(port))
-                        }
-                    }
                 } header:{Text("Виджеты")} footer:{
-                    Text("Виджет автоматически выбирает пульт через общую группу. Если данные недоступны, удержите виджет и выберите «Изменить виджет». Укажите IP Xiaomi. Для названия видео добавьте порт ADB и подтвердите доступ на проекторе.")
+                    Text("Виджет берёт пульт и параметры подключения из Beam. Для обмена данными у приложения и виджета должна быть общая группа. При первом чтении медиаданных подтвердите доступ ADB на проекторе.")
                 }
                 Section("О приложении"){
                     LabeledContent("Версия",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")

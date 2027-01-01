@@ -20,8 +20,6 @@ struct RoomQuery:EntityQuery {
 struct SelectRoom:WidgetConfigurationIntent {
     static var title:LocalizedStringResource="Пульт комнаты"
     @Parameter(title:"Комната") var room:RoomChoice?
-    @Parameter(title:"IP проектора Xiaomi") var projectorIP:String?
-    @Parameter(title:"Порт ADB для названия видео") var mediaPort:Int?
 }
 
 struct BeamAction:AppIntent {

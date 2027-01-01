@@ -354,21 +354,18 @@ final class StickADB {
         guard ProjectorCommand.accepted(result) else{throw BeamError.message("Удерживайте «Меню» → More settings.")}
     }
     #endif
-    func nowPlaying(readPanel:Bool=false)async throws->AndroidPlayback? {
+    func nowPlaying()async throws->AndroidPlayback? {
         if projectorMode {
             // Xiaomi Android 6 grants shell DUMP but not MEDIA_CONTENT_CONTROL.
-            // Only on explicit refresh. Filter on Android and never save the UI tree.
-            let panel=readPanel ? AndroidPlayback.panelQuery:""
             let query="""
-            \(panel)
             echo "BEAM_UP $(cat /proc/uptime)"
             dumpsys window | grep mCurrentFocus=
             dumpsys media_session | grep -E '^[[:space:]]*(Sessions Stack|package=|active=|state=PlaybackState|metadata[:=])'
             echo BEAM_END
             """
-            let reply=try await execute(query,inputTimeout:readPanel ? 8:4)
+            let reply=try await execute(query,inputTimeout:4)
             guard reply.trimmingCharacters(in:.whitespacesAndNewlines).hasSuffix("BEAM_END") else{throw Self.invalid}
-            return AndroidPlayback.parse(reply,projector:true)
+            return AndroidPlayback.parseProjector(reply)
         }
         let dump="dumpsys media_session | grep -E '^[[:space:]]*(active=|state=|metadata[:=])'"
         guard let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),

@@ -155,9 +155,10 @@ struct Snapshot:Codable {
     var target:UUID?
     var media:String?
     var projectorHost:String?
+    var projectorPort:UInt16?
     var mediaUpdated:Date?
     var playbackClock:PlaybackClock?
-    var mediaExpiry:Date? {(mediaUpdated ?? updated)?.addingTimeInterval(300)}
+    var mediaExpiry:Date? {(mediaUpdated ?? updated)?.addingTimeInterval(projectorHost==nil ? 300:45)}
     func fresh(at date:Date)->Snapshot {
         var row=self
         if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil;row.playbackClock=nil}
@@ -176,12 +177,6 @@ struct Snapshot:Codable {
     }
     static func selection(_ rooms:[Snapshot],id:String?,pinned:Bool)->Snapshot? {
         rooms.first{$0.id.uuidString==id} ?? (pinned ? nil:rooms.first)
-    }
-    static func manualProjector(_ host:String)->Snapshot {
-        var row=empty
-        row.device="Проектор";row.name="Xiaomi";row.projectorHost=localHost(host)
-        row.canPlay=true
-        return row
     }
     static var shared:UserDefaults? {
         #if os(iOS) || os(macOS)

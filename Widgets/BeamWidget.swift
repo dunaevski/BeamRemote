@@ -42,37 +42,32 @@ struct ReadProjectorMedia:AppIntent {
 }
 
 private enum DirectMedia {
-    static func update(_ row:Snapshot,port:Int)async->Snapshot {
-        guard let host=row.projectorHost,let number=UInt16(exactly:port),number>0 else{
-            var invalid=row;invalid.status="Проверьте порт ADB";return invalid
-        }
-        let cache=UserDefaults.standard,key="media."+host
-        let refreshKey="refresh."+host
-        let readPanel=((cache.object(forKey:refreshKey) as? Date)?.timeIntervalSinceNow ?? -60) > -30
-        cache.removeObject(forKey:refreshKey)
-        let saved=cache.data(forKey:key).flatMap{try? JSONDecoder().decode(Snapshot.self,from:$0)}
-        let previous=saved?.projectorHost==host && cache.integer(forKey:"port."+host)==port ? saved:nil
-        if !readPanel,let previous,previous.media != nil,let stamp=previous.updated,stamp.timeIntervalSinceNow > -60 {
-            return previous
+    static func update(_ row:Snapshot)async->Snapshot {
+        guard let host=Snapshot.localHost(row.projectorHost),let port=row.projectorPort,port>0,row.canPlay else{return row}
+        let cache=UserDefaults.standard
+        let key="refresh."+host
+        let refreshed=cache.object(forKey:key) as? Date
+        if let stamp=row.mediaUpdated ?? row.updated,stamp.timeIntervalSinceNow > -12,stamp > (refreshed ?? .distantPast) {
+            return row
         }
         var result=row
         var device=Device(.projector,host:host)
-        device.adbPort=number
+        device.adbPort=port
         do {
-            var item=try await StickADB(device,background:true).nowPlaying(readPanel:readPanel)
+            var item=try await StickADB(device,background:true).nowPlaying()
             if item==nil {
                 try await Task.sleep(nanoseconds:1_000_000_000)
                 item=try await StickADB(device,background:true).nowPlaying()
             }
-            item?.reuseDuration(title:previous?.media,clock:previous?.playbackClock)
             result.media=item?.title;result.playing=item?.playing
             result.playbackClock=item?.clock
             result.status=item==nil ? "Ничего не воспроизводится":"Обновите данные"
-        } catch {result.status="Проверьте доступ ADB на проекторе"}
+        } catch {
+            result.media=nil;result.playing=nil;result.playbackClock=nil
+            result.status="Нет доступа ADB"
+        }
         result.updated=Date()
-        guard result.media != nil else{cache.removeObject(forKey:key);return result}
-        cache.set(port,forKey:"port."+host)
-        cache.set(try? JSONEncoder().encode(result),forKey:key)
+        result.mediaUpdated=result.updated
         return result
     }
 }
@@ -80,7 +75,6 @@ private enum DirectMedia {
 struct Entry:TimelineEntry {
     var date:Date
     let data:Snapshot
-    var manualMedia=false
 }
 struct Provider:AppIntentTimelineProvider {
     func placeholder(in context:Context)->Entry{Entry(date:Date(),data:.empty)}
@@ -91,31 +85,24 @@ struct Provider:AppIntentTimelineProvider {
             let now=Date()
             return Entry(date:now,data:selected.fresh(at:now))
         }
-        if let ip=configuration.projectorIP?.trimmingCharacters(in:.whitespacesAndNewlines),!ip.isEmpty {
-            var manual=Snapshot.manualProjector(ip)
-            manual.status=manual.projectorHost==nil ? "Проверьте IP в настройках виджета":"Прямое управление"
-            manual.updated=Date()
-            return Entry(date:Date(),data:manual)
-        }
         return Entry(date:Date(),data:.empty)
     }
     func timeline(for configuration:SelectRoom,in context:Context)async->Timeline<Entry>{
         var row=await snapshot(for:configuration,in:context)
-        if !context.isPreview,row.data.target==nil,row.data.projectorHost != nil,let port=configuration.mediaPort,port != 0 {
-            let data=await DirectMedia.update(row.data,port:port)
-            row=Entry(date:Date(),data:data,manualMedia:true)
+        if !context.isPreview,row.data.projectorPort != nil {
+            let data=await DirectMedia.update(row.data)
+            row=Entry(date:Date(),data:data)
         }
         var entries=[row]
         if let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
-            entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry),manualMedia:row.manualMedia))
+            entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry)))
         }
-        return Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(row.manualMedia ? 300:900)))
+        return Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(row.data.projectorPort != nil ? 45:900)))
     }
 }
 struct Dashboard:View {
     @Environment(\.widgetFamily) var family
     let s:Snapshot
-    let manualMedia:Bool
     var body:some View {
         Group {
             if family == .accessoryCircular {
@@ -128,7 +115,7 @@ struct Dashboard:View {
                         Text(s.device).font(.headline).lineLimit(1)
                         Spacer(minLength:2)
                         if family != .systemSmall {Text(s.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
-                        if manualMedia,let host=s.projectorHost {
+                        if s.projectorPort != nil,let host=s.projectorHost {
                             Button(intent:ReadProjectorMedia(host)){
                                 Image(systemName:"arrow.clockwise").frame(width:30,height:28)
                             }.buttonStyle(.plain).accessibilityLabel("Обновить название и время")
@@ -137,29 +124,22 @@ struct Dashboard:View {
                     if let date=s.updated {
                         Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
                             .font(.subheadline).lineLimit(2).privacySensitive()
-                        if let clock=s.playbackClock {
-                            HStack(spacing:4) {
-                                if let playing=s.playing {Image(systemName:playing ? "play.fill":"pause.fill")}
-                                if let elapsed=clock.elapsed,clock.rate==1 {
+                        if s.projectorHost != nil {
+                            if let clock=s.playbackClock,let elapsed=clock.elapsed {
+                                HStack(spacing:4) {
+                                    if let playing=s.playing {Image(systemName:playing ? "play.fill":"pause.fill")}
                                     let start=clock.stamp.addingTimeInterval(-elapsed)
-                                    if let duration=clock.duration {
-                                        Text(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
-                                            .multilineTextAlignment(.trailing)
-                                        Text("/ "+PlaybackClock.format(duration))
+                                    if clock.rate==1,let expiry=s.mediaExpiry,expiry>start {
+                                        Text(timerInterval:start...expiry,countsDown:false)
                                     } else {
-                                        Text(start,style:.timer)
-                                        Text("/ —")
+                                        Text(PlaybackClock.format(elapsed))
                                     }
-                                } else {
-                                    Text(clock.label(at:date)+(clock.duration==nil ? " / —":""))
-                                }
-                            }.font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).privacySensitive()
-                        } else if s.media != nil {
-                            Text("Время недоступно").font(.caption2).foregroundStyle(.secondary)
+                                }.font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                            }
                         } else {
                             Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    } else {Text("Укажите IP Xiaomi в настройках виджета").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+                    } else {Text(Snapshot.shared==nil ? "Нет общей группы с Beam":"Откройте Beam и выберите пульт").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
                     if s.target != nil || s.projectorHost != nil || (s.updated==nil && Snapshot.rooms.isEmpty) {
                         HStack(spacing:4){
                             Link(destination:s.url()){
@@ -201,7 +181,7 @@ struct Dashboard:View {
 }
 struct RemoteWidget:Widget {
     var body:some WidgetConfiguration {
-        AppIntentConfiguration(kind:"BeamRoom",intent:SelectRoom.self,provider:Provider()){entry in Dashboard(s:entry.data,manualMedia:entry.manualMedia)}
+        AppIntentConfiguration(kind:"BeamRoom",intent:SelectRoom.self,provider:Provider()){entry in Dashboard(s:entry.data)}
             .configurationDisplayName("Пульт комнаты").description("Выбранный пульт, воспроизведение и громкость")
             .supportedFamilies([.systemSmall,.systemMedium,.systemLarge,.accessoryCircular,.accessoryRectangular])
     }

@@ -325,18 +325,22 @@ precondition(!gate.consume(at:stamp.addingTimeInterval(3)))
 print("Coalesced IME, split RemoteStart, standby and keyboard dismissal checks OK")
 
 let mediaScript=ProjectorCommand.mediaSession.script(preferProjectivy:false)
-func mediaTest(_ state:Int)->String {
+func mediaTest(_ focus:String,_ sessions:String)->String {
     let mock="""
     sleep(){ :; }
     media(){ return 0; }
-    dumpsys(){ echo "state=PlaybackState {state=\(state), position=0}"; }
+    dumpsys(){
+      if [ "$1" = window ]; then echo "mCurrentFocus=Window{u0 \(focus)/.Main}"
+      else printf '%s\\n' '\(sessions)'; fi
+    }
     input(){ echo "key $2"; }
 
     """
     return shellReply(mock+mediaScript,Data())
 }
-precondition(mediaTest(3)=="key 127\nBEAM_DONE\n")
-precondition(mediaTest(2)=="key 126\nBEAM_DONE\n")
+precondition(mediaScript.utf8.count<1018 && !mediaScript.contains("sed ") && !mediaScript.contains("grep -m"))
+precondition(!direct.pasteScript(size:7248).contains("sed "))
+precondition(projection(ProjectorInput(" a  b ")!)=="%sa%s%sb%s\nBEAM_DONE\n")
 let hdmiScript=ProjectorCommand.hdmi3.script(preferProjectivy:false)
 let hdmiMocks="""
 sleep(){ :; }
@@ -391,7 +395,8 @@ let parsedPause=AndroidPlayback.parse(pausedSession)
 precondition(parsedPause?.title=="Podcast" && parsedPause?.playing==false && parsedPause?.clock?.elapsed==0.12)
 let parsedPlay=AndroidPlayback.parse(pausedSession+"\n"+runningSession)
 precondition(parsedPlay?.title=="Море, Луна" && parsedPlay?.playing==true)
-precondition(AndroidPlayback.parse(runningSession.replacingOccurrences(of:"active=true",with:"active=false"))==nil)
+let inactivePlay=runningSession.replacingOccurrences(of:"active=true",with:"active=false")
+precondition(AndroidPlayback.parseProjector(inactivePlay)?.playing==true)
 precondition(AndroidPlayback.parse(pausedSession.replacingOccurrences(of:"Podcast",with:"null"))==nil)
 precondition(AndroidPlayback.parse("Permission Denial")==nil)
 var recentMedia=Snapshot.empty
@@ -406,13 +411,12 @@ print("Android playback selection and widget title expiry OK")
 for host in ["127.0.0.1","172.32.0.1","192.168.1.1:80","10.0.0.1/","10.0.0.1@host","10.0.0.01","10.0.0.256","10.1",""] {
     precondition(Snapshot.localHost(host)==nil)
 }
-let manualWidget=Snapshot.manualProjector(" 192.168.1.23 ")
-precondition(manualWidget.projectorHost=="192.168.1.23" && manualWidget.device=="Проектор")
-precondition(manualWidget.url().absoluteString=="beamremote://projector/192.168.1.23")
-var automaticWidget=manualWidget
+var automaticWidget=Snapshot.empty
+automaticWidget.projectorHost=Snapshot.localHost(" 192.168.1.23 ")
+automaticWidget.projectorPort=5555
 automaticWidget.target=UUID()
 precondition(automaticWidget.url().host=="room")
-print("Direct widget address validation and automatic room link OK")
+print("Automatic widget address validation and room link OK")
 let richTitle=Data("Серия 3".utf8).base64EncodedString()
 let rich=AndroidPlayback.parse("BEAM_MEDIA 3 62000 3640000 1.0 "+richTitle+"\n"+runningSession)!
 precondition(rich.title=="Серия 3" && rich.clock?.duration==3640)
@@ -431,9 +435,20 @@ let tubeSession="""
   package=org.smarttube.stable
   active=false
   state=PlaybackState {state=3, position=82, buffered position=3800, speed=1.0, updated=1533323}
-  metadata:size=8, description=Ролик, Автор, null
+  metadata:size=8, description=Название ролика, Автор • 61 тыс. просмотров • 14 часов назад, null
 """
-let tubePaused=tubeSession.replacingOccurrences(of:"state=3, position=82",with:"state=2, position=159578")
+let tubePaused="""
+  package=org.smarttube.stable
+  active=false
+  state=PlaybackState {state=2, position=159578, buffered position=195699, speed=0.0, updated=1692819}
+  metadata:size=8, description=Название ролика, Автор, null
+"""
+let vlcPlaying="""
+  package=org.videolan.vlc
+  active=true
+  state=PlaybackState {state=3, position=1401, buffered position=0, speed=1.0, updated=1963956}
+  metadata:size=10, description=Название фильма, null, null
+"""
 let vlcPaused="""
   package=org.videolan.vlc
   active=true
@@ -441,10 +456,10 @@ let vlcPaused="""
   metadata:size=10, description=Фильм, часть 2, null, null
 """
 func projectorPlayback(_ focus:String,_ sessions:String)->AndroidPlayback? {
-    AndroidPlayback.parse("BEAM_UP 1692.819 400.0\nmCurrentFocus=Window{123 u0 "+focus+"/.Main}\n"+sessions+"\nBEAM_END",projector:true)
+    AndroidPlayback.parseProjector("BEAM_UP 1692.819 400.0\nmCurrentFocus=Window{123 u0 "+focus+"/.Main}\n"+sessions+"\nBEAM_END")
 }
 let tube=projectorPlayback("org.smarttube.stable",tubeSession)!
-precondition(tube.title=="Ролик, Автор" && tube.playing && abs(tube.clock!.elapsed!-159.578)<0.001)
+precondition(tube.title.hasPrefix("Название ролика, Автор") && tube.playing && abs(tube.clock!.elapsed!-159.578)<0.001)
 let jumped=tubeSession.replacingOccurrences(of:"position=82,",with:"position=60000,").replacingOccurrences(of:"updated=1533323",with:"updated=1692819")
 precondition(projectorPlayback("org.smarttube.stable",jumped)?.clock?.elapsed==60)
 let tubePause=projectorPlayback("org.smarttube.stable",tubePaused)!
@@ -461,21 +476,28 @@ recentMedia.playbackClock=tube.clock
 let savedMedia=try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(recentMedia))
 precondition(savedMedia.playbackClock==tube.clock && savedMedia.fresh(at:Date(timeIntervalSince1970:1300)).playbackClock==nil)
 print("Projector focus, fallback, playback position and widget clock expiry OK")
-let panelMock="""
-dumpsys(){ echo 'mCurrentFocus=Window{123 u0 org.smarttube.stable/.Main}'; }
-uiautomator(){ echo '<node text="ignored" resource-id="other"/><node text="2:39" resource-id="org.smarttube.stable:id/current_time"/><node text="6:38" resource-id="org.smarttube.stable:id/total_time"/>'; }
 
-"""
-let panelTimes=shellReply(panelMock+AndroidPlayback.panelQuery,Data())
-precondition(!panelTimes.contains("ignored"))
-let timedTube=projectorPlayback("org.smarttube.stable",panelTimes+"\n"+tubePaused)!
-precondition(timedTube.clock?.label(at:Date())=="2:39 / 6:38")
-var resumedTube=tube
-resumedTube.reuseDuration(title:timedTube.title,clock:timedTube.clock)
-precondition(resumedTube.clock?.duration==398)
-var otherTube=tube
-otherTube.reuseDuration(title:"Другой ролик",clock:timedTube.clock)
-precondition(otherTube.clock?.duration==nil)
-precondition(projectorPlayback("org.smarttube.stable",panelTimes.replacingOccurrences(of:"2:39",with:"0:00")+"\n"+tubePaused)?.clock?.duration==nil)
-precondition(projectorPlayback("org.smarttube.stable",panelTimes.replacingOccurrences(of:"6:38",with:"1:06:38")+"\n"+tubePaused)?.clock?.duration==3998)
-print("SmartTube panel time filtering, matching and duration reuse OK")
+let oldTube=tubePaused.replacingOccurrences(of:"position=159578",with:"position=162073").replacingOccurrences(of:"updated=1692819",with:"updated=1928824")
+let movie=oldTube+"\n"+vlcPlaying
+let playingVLC=AndroidPlayback.parseProjector("BEAM_UP 1967.956 0.0\nmCurrentFocus=Window{123 u0 org.videolan.vlc/.Main}\n"+movie)!
+precondition(playingVLC.title=="Название фильма" && playingVLC.playing && abs(playingVLC.clock!.elapsed!-5.401)<0.001)
+let stopped=vlcPlaying.replacingOccurrences(of:"active=true",with:"active=false").replacingOccurrences(of:"state=3",with:"state=1")
+let idle=oldTube+"\n"+stopped+"\nSessions Stack\n"+vlcPlaying
+precondition(projectorPlayback("launcher",idle)==nil)
+precondition(AndroidPlayback.parseProjector("mCurrentFocus=null\n"+movie)?.title==playingVLC.title)
+precondition(AndroidPlayback.parseProjector("mCurrentFocus=null\n"+both)==nil)
+precondition(projectorPlayback("org.smarttube.stable",tubeSession.components(separatedBy:"metadata")[0])?.title=="Плеер не передал название")
+precondition(tube.clock?.duration==nil && playingVLC.clock?.duration==nil)
+precondition(mediaTest("org.videolan.vlc",movie)=="key 127\nBEAM_DONE\n")
+precondition(mediaTest("org.videolan.vlc",tubeSession+"\n"+vlcPaused)=="key 126\nBEAM_DONE\n")
+precondition(mediaTest("org.smarttube.stable",tubePaused)=="key 126\nBEAM_DONE\n")
+precondition(mediaTest("launcher",idle)=="BEAM_DONE\n")
+precondition(mediaTest("launcher",movie)=="key 127\nBEAM_DONE\n")
+automaticWidget.media=tube.title;automaticWidget.playing=true;automaticWidget.playbackClock=tube.clock
+automaticWidget.mediaUpdated=start
+automaticWidget.updated=start.addingTimeInterval(44)
+let restoredWidget=try JSONDecoder().decode(Snapshot.self,from:JSONEncoder().encode(automaticWidget))
+precondition(restoredWidget.projectorPort==5555 && restoredWidget.projectorHost==automaticWidget.projectorHost)
+let expiredWidget=restoredWidget.fresh(at:start.addingTimeInterval(45))
+precondition(expiredWidget.media==nil && expiredWidget.playing==nil && expiredWidget.playbackClock==nil)
+print("Projector session commands, stopped playback and automatic widget expiry OK")

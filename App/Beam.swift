@@ -145,7 +145,13 @@ struct Console:View {
             if value == .background {home.disconnect()}
         }
         .onOpenURL { url in
-            guard url.scheme=="beamremote", url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
+            guard url.scheme=="beamremote" else{return}
+            if url.host=="projector",let host=Snapshot.localHost(url.lastPathComponent),
+               let device=home.dockDevices.first(where:{$0.kind == .projector && $0.host==host}) {
+                general=false;settings=false;home.showLibrary=false;home.select(device.id)
+                return
+            }
+            guard url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
             general=false;settings=false;home.showLibrary=false;home.select(device.id)
         }

@@ -1,8 +1,10 @@
 import Foundation
 import Security
+#if !WIDGET
 import CryptoKit
 import CommonCrypto
 import ItsytvCore
+#endif
 
 enum BeamError:LocalizedError {
     case message(String)
@@ -39,6 +41,7 @@ enum Vault {
     }
 }
 
+#if !WIDGET
 // Store one RSA client identity on the phone. Security signs the X.509 TBSCertificate.
 struct TVIdentity:Codable {
     let key:Data
@@ -149,3 +152,5 @@ struct Backup:Codable {
         }
     }
 }
+
+#endif

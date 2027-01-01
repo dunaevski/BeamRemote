@@ -159,7 +159,13 @@ import ItsytvCore
             volumeLease = .invalid
         }
     }
-    func widgetVolume(_ device:Device,_ action:String)async {
+    func widgetVolume(_ device:Device,_ action:String)async throws {
+        if device.kind == .projector {
+            // Complete the HTTP request within the intent lifetime even without a shared container.
+            try await ProjectorVolume.send(device.host,action)
+            scheduleWidgetMedia(device)
+            return
+        }
         volumeQueue.append((device,action))
         if volumeWorker==nil {
             volumeLease=UIApplication.shared.beginBackgroundTask(withName:"Beam volume"){ [weak self] in
@@ -326,6 +332,7 @@ import ItsytvCore
             let game=r.id==room.id ? console:nil
             if game != nil {shortcuts=[]}
             var s=Snapshot(id:r.id,name:r.name,device:game?.name ?? device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:game==nil,target:device.id)
+            if device.kind == .projector {s.projectorHost=Snapshot.localHost(device.host)}
             if r.id==room.id {
                 s.status=online ? [current,volume].filter{!$0.isEmpty}.joined(separator:" · "):status
                 if s.status.isEmpty {s.status=status}

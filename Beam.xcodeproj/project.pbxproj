@@ -986,6 +986,9 @@
 				<string>000000000000000000000059</string>
 				<string>00000000000000000000005A</string>
 				<string>00000000000000000000005B</string>
+				<string>000000000000000000000B10</string>
+				<string>000000000000000000000B11</string>
+				<string>000000000000000000000B12</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -997,7 +1000,9 @@
 			<key>buildActionMask</key>
 			<integer>2147483647</integer>
 			<key>files</key>
-			<array/>
+			<array>
+				<string>000000000000000000000B14</string>
+			</array>
 			<key>isa</key>
 			<string>PBXFrameworksBuildPhase</string>
 			<key>runOnlyForDeploymentPostprocessing</key>
@@ -1107,7 +1112,9 @@
 			<key>name</key>
 			<string>BeamWidgets</string>
 			<key>packageProductDependencies</key>
-			<array/>
+			<array>
+				<string>000000000000000000000B13</string>
+			</array>
 			<key>productName</key>
 			<string>BeamWidgets</string>
 			<key>productReference</key>
@@ -1451,6 +1458,43 @@
 			<string>0000000000000000000003F4</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
+		</dict>
+		<key>000000000000000000000B10</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>0000000000000000000003EC</string>
+		</dict>
+		<key>000000000000000000000B11</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>0000000000000000000003ED</string>
+		</dict>
+		<key>000000000000000000000B12</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>00000000000000000000000D</string>
+		</dict>
+		<key>000000000000000000000B13</key>
+		<dict>
+			<key>isa</key>
+			<string>XCSwiftPackageProductDependency</string>
+			<key>package</key>
+			<string>0000000000000000000003E9</string>
+			<key>productName</key>
+			<string>BigInt</string>
+		</dict>
+		<key>000000000000000000000B14</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>productRef</key>
+			<string>000000000000000000000B13</string>
 		</dict>
 	</dict>
 	<key>rootObject</key>

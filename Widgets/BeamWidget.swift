@@ -2,13 +2,85 @@ import SwiftUI
 import WidgetKit
 import AppIntents
 
+func validIP(_ host:String)->Bool {Snapshot.localHost(host)==host}
+
+// This intent lives in the extension. Projector volume needs neither an app
+// launch nor an ADB connection, even after third-party signing.
+struct XiaomiVolumeIntent:AppIntent {
+    static var title:LocalizedStringResource="Громкость проектора"
+    static var isDiscoverable:Bool=false
+    static var openAppWhenRun:Bool=false
+    @Parameter(title:"Адрес") var address:String
+    @Parameter(title:"Громче") var louder:Bool
+    @Parameter(title:"Комната") var room:String
+    @Parameter(title:"Устройство") var target:String
+    init(){}
+    init(_ snapshot:Snapshot,_ up:Bool){
+        address=snapshot.projectorHost ?? "";louder=up
+        room=snapshot.id.uuidString;target=snapshot.target?.uuidString ?? ""
+    }
+    func perform()async throws->some IntentResult {
+        if !target.isEmpty {
+            guard Snapshot.rooms.contains(where:{$0.id.uuidString==room && $0.target?.uuidString==target && $0.projectorHost==address}) else{return .result()}
+        }
+        try await ProjectorVolume.send(address,louder ? "volumeup":"volumedown")
+        return .result()
+    }
+}
+
+struct ReadProjectorMedia:AppIntent {
+    static var title:LocalizedStringResource="Обновить название"
+    static var isDiscoverable:Bool=false
+    static var openAppWhenRun:Bool=false
+    @Parameter(title:"Адрес") var address:String
+    init(){}
+    init(_ host:String){address=host}
+    func perform()async throws->some IntentResult {
+        if let host=Snapshot.localHost(address) {UserDefaults.standard.removeObject(forKey:"media."+host)}
+        return .result()
+    }
+}
+
+private enum DirectMedia {
+    static func update(_ row:Snapshot,port:Int)async->Snapshot {
+        guard let host=row.projectorHost,let number=UInt16(exactly:port),number>0 else{
+            var invalid=row;invalid.status="Проверьте порт ADB";return invalid
+        }
+        let cache=UserDefaults.standard,key="media."+host
+        if let bytes=cache.data(forKey:key),let saved=try? JSONDecoder().decode(Snapshot.self,from:bytes),
+           saved.projectorHost==host,cache.integer(forKey:"port."+host)==port,let stamp=saved.updated,stamp.timeIntervalSinceNow > -60 {
+            return saved
+        }
+        var result=row
+        var device=Device(name:row.device,kind:.projector,host:host,input:0)
+        device.adbPort=number
+        do {
+            let client=try StickADB(device,background:true)
+            let item=try await client.nowPlaying()
+            result.media=item?.title;result.playing=item?.playing
+            result.status="Нет названия"
+        } catch {result.status="Проверьте доступ ADB на проекторе"}
+        result.updated=Date()
+        cache.set(port,forKey:"port."+host)
+        cache.set(try? JSONEncoder().encode(result),forKey:key)
+        return result
+    }
+}
+
 struct Entry:TimelineEntry {
     var date:Date
     let data:Snapshot
+    var manualMedia=false
 }
 struct Provider:AppIntentTimelineProvider {
     func placeholder(in context:Context)->Entry{Entry(date:Date(),data:.empty)}
     func snapshot(for configuration:SelectRoom,in context:Context)async->Entry {
+        if let ip=configuration.projectorIP?.trimmingCharacters(in:.whitespacesAndNewlines),!ip.isEmpty {
+            var manual=Snapshot.manualProjector(ip)
+            manual.status=manual.projectorHost==nil ? "Проверьте IP в настройках виджета":"Прямое управление"
+            manual.updated=Date()
+            return Entry(date:Date(),data:manual)
+        }
         let rooms=Snapshot.rooms
         let id=configuration.room?.id ?? Snapshot.shared?.string(forKey:"lastRoom")
         let chosen=rooms.first{$0.id.uuidString==id}
@@ -17,10 +89,14 @@ struct Provider:AppIntentTimelineProvider {
         return Entry(date:now,data:data.fresh(at:now))
     }
     func timeline(for configuration:SelectRoom,in context:Context)async->Timeline<Entry>{
-        let row=await snapshot(for:configuration,in:context)
+        var row=await snapshot(for:configuration,in:context)
+        if !context.isPreview,row.data.target==nil,row.data.projectorHost != nil,let port=configuration.mediaPort,port != 0 {
+            let data=await DirectMedia.update(row.data,port:port)
+            row=Entry(date:Date(),data:data,manualMedia:true)
+        }
         var entries=[row]
         if let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
-            entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry)))
+            entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry),manualMedia:row.manualMedia))
         }
         return Timeline(entries:entries,policy:.after(row.date.addingTimeInterval(900)))
     }
@@ -28,6 +104,7 @@ struct Provider:AppIntentTimelineProvider {
 struct Dashboard:View {
     @Environment(\.widgetFamily) var family
     let s:Snapshot
+    let manualMedia:Bool
     var body:some View {
         Group {
             if family == .accessoryCircular {
@@ -40,13 +117,18 @@ struct Dashboard:View {
                         Text(s.device).font(.headline).lineLimit(1)
                         Spacer(minLength:2)
                         if family != .systemSmall {Text(s.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                        if manualMedia,let host=s.projectorHost {
+                            Button(intent:ReadProjectorMedia(host)){
+                                Image(systemName:"arrow.clockwise").frame(width:30,height:28)
+                            }.buttonStyle(.plain).accessibilityLabel("Обновить название")
+                        }
                     }
                     if let date=s.updated {
                         Text(s.media ?? (s.status.isEmpty ? s.name:s.status))
                             .font(.subheadline).lineLimit(2).privacySensitive()
                         Text(date,style:.relative).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    } else {Text("Через Beam").font(.caption).foregroundStyle(.secondary)}
-                    if s.target != nil || Snapshot.rooms.isEmpty {
+                    } else {Text("Укажите IP Xiaomi в настройках виджета").font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+                    if s.target != nil || s.projectorHost != nil || (s.updated==nil && Snapshot.rooms.isEmpty) {
                         HStack(spacing:4){
                             Link(destination:s.url()){
                                 Image(systemName:"av.remote.fill").frame(maxWidth:.infinity,minHeight:32)
@@ -76,13 +158,18 @@ struct Dashboard:View {
             }
         }.widgetURL(family == .accessoryCircular || family == .accessoryRectangular ? s.url():nil).containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
     }
-    func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
-        Button(intent:BeamRemoteAction(s,cmd)){Image(systemName:icon).frame(maxWidth:.infinity,minHeight:32).background(.quaternary,in:Capsule())}.accessibilityLabel(label)
+    @ViewBuilder func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
+        let art=Image(systemName:icon).frame(maxWidth:.infinity,minHeight:32).background(.quaternary,in:Capsule())
+        if s.projectorHost != nil && (cmd=="volumeup" || cmd=="volumedown") {
+            Button(intent:XiaomiVolumeIntent(s,cmd=="volumeup")){art}.accessibilityLabel(label)
+        } else {
+            Button(intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){art}.accessibilityLabel(label)
+        }
     }
 }
 struct RemoteWidget:Widget {
     var body:some WidgetConfiguration {
-        AppIntentConfiguration(kind:"BeamRoom",intent:SelectRoom.self,provider:Provider()){entry in Dashboard(s:entry.data)}
+        AppIntentConfiguration(kind:"BeamRoom",intent:SelectRoom.self,provider:Provider()){entry in Dashboard(s:entry.data,manualMedia:entry.manualMedia)}
             .configurationDisplayName("Пульт комнаты").description("Выбранный пульт, воспроизведение и громкость")
             .supportedFamilies([.systemSmall,.systemMedium,.systemLarge,.accessoryCircular,.accessoryRectangular])
     }

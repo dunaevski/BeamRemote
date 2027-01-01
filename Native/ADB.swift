@@ -63,7 +63,11 @@ final class StickADB {
         textViaField=device.textViaField==true
         useAppSwitch=device.useAppSwitch==true
         preferProjectivy=device.preferProjectivyHDMI3==true
+        #if WIDGET
+        account="adb.widget."+device.host
+        #else
         account="adb.identity."+device.id.uuidString
+        #endif
         let tcp=NWProtocolTCP.Options()
         tcp.noDelay=true
         connection=NWConnection(host:NWEndpoint.Host(device.host),port:port,using:NWParameters(tls:nil,tcp:tcp))
@@ -205,11 +209,13 @@ final class StickADB {
         }
         throw Self.denied
     }
+    #if !WIDGET
     func install(_ apk:APKFile,progress:@escaping (Double)->Void)async throws {
         // PackageManager consumes exactly size bytes from stdin, no device-side file or user-supplied shell syntax.
         let result=try await execute("pm install -r -S "+String(apk.size),apk:apk,progress:progress)
         try APKFile.check(result)
     }
+    #endif
     private func execute(_ service:String,input:Data=Data(),inputTimeout:TimeInterval?=nil,apk:APKFile?=nil,progress:((Double)->Void)?=nil)async throws->String {
         let file=try apk.map{try FileHandle(forReadingFrom:$0.url)}
         defer {try? file?.close()}
@@ -297,6 +303,7 @@ final class StickADB {
             throw error
         }
     }
+    #if !WIDGET
     func verifyProjector()async throws {
         guard projectorMode else{throw Self.invalid}
         let result=try await execute("echo BEAM_READY")
@@ -346,11 +353,13 @@ final class StickADB {
         """,inputTimeout:12)
         guard ProjectorCommand.accepted(result) else{throw BeamError.message("Удерживайте «Меню» → More settings.")}
     }
+    #endif
     func nowPlaying()async throws->AndroidPlayback? {
         // Only collect the media session fields needed by the widget.
         let reply=try await execute("dumpsys media_session | grep -E '^[[:space:]]*(active=|state=|metadata:)'",inputTimeout:4)
         return AndroidPlayback.parse(reply)
     }
+    #if !WIDGET
     func search(_ request:TVSearchRequest,smartTube:Bool=false)async throws {
         if projectorMode && !smartTube {
             let command=request.googleCommand
@@ -434,4 +443,5 @@ final class StickADB {
             throw BeamError.message("Не удалось запустить приложение. Обновите список на стике.")
         }
     }
+    #endif
 }

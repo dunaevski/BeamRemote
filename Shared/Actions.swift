@@ -20,6 +20,8 @@ struct RoomQuery:EntityQuery {
 struct SelectRoom:WidgetConfigurationIntent {
     static var title:LocalizedStringResource="Пульт комнаты"
     @Parameter(title:"Комната") var room:RoomChoice?
+    @Parameter(title:"IP проектора Xiaomi") var projectorIP:String?
+    @Parameter(title:"Порт ADB для названия видео") var mediaPort:Int?
 }
 
 struct BeamAction:AppIntent {
@@ -85,18 +87,45 @@ struct BeamRemoteAction:LiveActivityIntent {
         let device:Device
         if target=="none" {
             guard ["volumeup","volumedown","play","home"].contains(action) else{return .result()}
-            device=home.d
+            if action=="play",value != "none" {
+                guard let host=Snapshot.localHost(value),let match=home.dockDevices.first(where:{$0.kind == .projector && $0.host==host}) else{return .result()}
+                device=match
+            } else {device=home.d}
         } else {
             guard let r=home.house.rooms.first(where:{$0.id.uuidString==room}),
                   let active=r.active,active.id.uuidString==target else{return .result()}
             device=active
         }
         if action=="volumeup" || action=="volumedown" {
-            await home.widgetVolume(device,action)
+            try await home.widgetVolume(device,action)
         } else {
             try await home.widgetCommand(device,action,value)
         }
         #endif
         return .result()
+    }
+}
+
+// The dedicated session keeps volume independent of slow application list requests.
+final class ProjectorVolume:NSObject,URLSessionTaskDelegate,@unchecked Sendable {
+    private static let session:URLSession = {
+        let config=URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource=2
+        config.httpMaximumConnectionsPerHost=1
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration:config,delegate:ProjectorVolume(),delegateQueue:nil)
+    }()
+    func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,
+                    newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){
+        completionHandler(nil)
+    }
+    static func send(_ address:String,_ action:String)async throws {
+        guard let host=Snapshot.localHost(address),action=="volumeup" || action=="volumedown",
+              let url=URL(string:"http://"+host+":6095/controller?action=keyevent&keycode="+action)
+        else{throw URLError(.badURL)}
+        let (data,response)=try await session.data(from:url)
+        guard let http=response as? HTTPURLResponse,(200..<300).contains(http.statusCode) else{throw URLError(.badServerResponse)}
+        if let json=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+           let code=json["status"] as? Int,code != 0 {throw URLError(.badServerResponse)}
     }
 }

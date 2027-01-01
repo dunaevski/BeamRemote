@@ -64,9 +64,15 @@ struct SettingsScreen:View {
                     NavigationLink{BackupScreen(home:home)}label:{Label("Резервная копия",systemImage:"externaldrive.fill")}
                 }
                 Section {
-                    LabeledContent("Данные виджета",value:Snapshot.shared==nil ? "Нет доступа":"Доступны")
+                    LabeledContent("Общая группа",value:Snapshot.shared==nil ? "Недоступна":"Доступна Beam")
+                    ForEach(home.dockDevices.filter{$0.kind == .projector && validIP($0.host)}){projector in
+                        LabeledContent(projector.name,value:projector.host).textSelection(.enabled)
+                        if let port=projector.adbPort,port>0 {
+                            LabeledContent("Порт ADB",value:String(port))
+                        }
+                    }
                 } header:{Text("Виджеты")} footer:{
-                    Text(Snapshot.shared==nil ? "Фоновые команды управляют последним устройством. Для названий и комнат в GBox сохраните расширение и общую App Group в обоих профилях.":"Beam сохраняет состояние при подключении. Для открытия Beam нажмите значок пульта в виджете. Команды пульта выполняются в фоне.")
+                    Text("Если виджет не видит пульт, удержите его на экране «Домой» и выберите «Изменить виджет». Укажите IP Xiaomi. Для названия видео добавьте порт ADB и подтвердите доступ на проекторе. Очистите IP для автоматического выбора через общую группу.")
                 }
                 Section {
                     NavigationLink{BeamDiagnostics(home:home)}label:{

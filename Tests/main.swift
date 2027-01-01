@@ -401,3 +401,13 @@ precondition(recentMedia.fresh(at:recentMedia.updated!).media=="Episode")
 let stale=recentMedia.fresh(at:Date(timeIntervalSince1970:1300))
 precondition(stale.media==nil && stale.playing==nil && stale.device==recentMedia.device)
 print("Android playback selection and widget title expiry OK")
+for host in ["127.0.0.1","172.32.0.1","192.168.1.1:80","10.0.0.1/","10.0.0.1@host","10.0.0.01","10.0.0.256","10.1",""] {
+    precondition(Snapshot.localHost(host)==nil)
+}
+let manualWidget=Snapshot.manualProjector(" 192.168.1.23 ")
+precondition(manualWidget.projectorHost=="192.168.1.23" && manualWidget.device=="Проектор")
+precondition(manualWidget.url().absoluteString=="beamremote://projector/192.168.1.23")
+var automaticWidget=manualWidget
+automaticWidget.target=UUID()
+precondition(automaticWidget.url().host=="room")
+print("Direct widget address validation and automatic room link OK")

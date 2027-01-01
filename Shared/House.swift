@@ -154,6 +154,7 @@ struct Snapshot:Codable {
     var canPlay:Bool
     var target:UUID?
     var media:String?
+    var projectorHost:String?
     var mediaUpdated:Date?
     var mediaExpiry:Date? {(mediaUpdated ?? updated)?.addingTimeInterval(300)}
     func fresh(at date:Date)->Snapshot {
@@ -163,11 +164,34 @@ struct Snapshot:Codable {
     }
     var playing:Bool?
     static let empty=Snapshot(id:UUID(),name:"Beam",device:"Последний пульт",status:"",shortcuts:[],sources:[],canPlay:false)
+    static func localHost(_ value:String?)->String? {
+        guard let host=value?.trimmingCharacters(in:.whitespacesAndNewlines) else{return nil}
+        let parts=host.split(separator:".",omittingEmptySubsequences:false)
+        let bytes=parts.compactMap{UInt8($0)}
+        guard bytes.count==4,bytes.map({String($0)}).joined(separator:".")==host,
+              bytes[0]==10 || (bytes[0]==192 && bytes[1]==168) ||
+              (bytes[0]==172 && (16...31).contains(bytes[1])) else{return nil}
+        return host
+    }
+    static func manualProjector(_ host:String)->Snapshot {
+        var row=empty
+        row.device="Проектор";row.name="Xiaomi";row.projectorHost=localHost(host)
+        row.canPlay=true
+        return row
+    }
     static var shared:UserDefaults? {
         #if os(iOS) || os(macOS)
-        guard let group=Bundle.main.object(forInfoDictionaryKey:"BeamGroup") as? String,!group.isEmpty,
-              FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:group) != nil else{return nil}
-        return UserDefaults(suiteName:group)
+        let configured=Bundle.main.object(forInfoDictionaryKey:"BeamGroup") as? String
+        var bundle=Bundle.main.bundleIdentifier ?? ""
+        #if WIDGET
+        if let dot=bundle.lastIndex(of:"."){bundle=String(bundle[..<dot])}
+        #endif
+        for group in [configured,"group."+bundle].compactMap({$0}) where !group.isEmpty {
+            if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:group) != nil {
+                return UserDefaults(suiteName:group)
+            }
+        }
+        return nil
         #else
         return nil
         #endif
@@ -177,6 +201,9 @@ struct Snapshot:Codable {
         return (try? JSONDecoder().decode([Snapshot].self,from:data)) ?? []
     }
     func url(_ command:String="open",_ argument:String="")->URL {
+        if target==nil,let host=Self.localHost(projectorHost) {
+            return URL(string:"beamremote://projector/"+host)!
+        }
         var c=URLComponents(string:"beamremote://room/"+id.uuidString)!
         c.queryItems=[URLQueryItem(name:"command",value:command),URLQueryItem(name:"value",value:argument)]
         return c.url!

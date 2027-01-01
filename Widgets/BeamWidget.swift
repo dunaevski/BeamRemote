@@ -52,7 +52,7 @@ private enum DirectMedia {
             return saved
         }
         var result=row
-        var device=Device(name:row.device,kind:.projector,host:host,input:0)
+        var device=Device(.projector,host:host)
         device.adbPort=number
         do {
             let client=try StickADB(device,background:true)

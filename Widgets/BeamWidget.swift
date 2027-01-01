@@ -253,91 +253,119 @@ struct KeyboardControl:ControlWidget {
 private struct PlayerPanel:View {
     let context:ActivityViewContext<BeamPlayer>
     private var state:BeamPlayer.ContentState {context.state}
-    private func control(_ command:String,_ icon:String,_ label:String)->some View {
+    private var apple:Bool {context.attributes.apple}
+
+    var source:some View {
+        Image(systemName:apple ? "appletv.fill":"play.rectangle.fill")
+            .font(.system(size:20,weight:.medium))
+            .foregroundStyle(.white)
+            .frame(width:40,height:38)
+            .accessibilityLabel(context.attributes.deviceName)
+    }
+    var close:some View {
+        Button(intent:PlayerAction(context.attributes,"close")) {
+            Image(systemName:"xmark")
+                .font(.system(size:13,weight:.bold))
+                .frame(width:27,height:27)
+                .background(.white.opacity(0.14),in:Circle())
+                .frame(width:44,height:38)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("Закрыть мини-плеер")
+    }
+    private var title:some View {
+        Text(context.isStale ? "Данные устарели":state.title)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1).truncationMode(.tail).privacySensitive()
+    }
+    private func transport(_ command:String,_ icon:String,_ label:String)->some View {
         Button(intent:PlayerAction(context.attributes,command)) {
             Image(systemName:icon)
-                .font(.system(size:command=="play" ? 22:19,weight:.semibold))
-                .frame(width:command=="play" ? 64:44,height:44)
-                .foregroundStyle(command=="play" ? Color.black:Color.white)
-                .background(command=="play" ? Color.mint:Color.white.opacity(0.10),in:Capsule())
+                .font(.system(size:command=="play" ? 29:(apple ? 23:20),weight:.semibold))
+                .frame(width:56,height:44)
+                .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
-    var close:some View {control("close","xmark","Закрыть мини-плеер")}
-    @ViewBuilder var islandTime:some View {
-        if !context.isStale,let clock=state.clock,let elapsed=clock.elapsed {
-            HStack(spacing:3) {
-                if clock.rate==1 {
-                    let start=clock.stamp.addingTimeInterval(-elapsed)
-                    if let duration=clock.duration {
-                        Text(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
-                    } else {Text(start,style:.timer)}
-                } else {Text(PlaybackClock.format(elapsed))}
-            }.font(.caption.monospacedDigit()).foregroundStyle(.mint)
-                .frame(width:68,height:40,alignment:.leading).lineLimit(1)
+    @ViewBuilder private var controls:some View {
+        if context.isStale {
+            Button(intent:PlayerAction(context.attributes,"refresh")) {
+                Label("Проверить воспроизведение",systemImage:"arrow.clockwise")
+                    .font(.subheadline.weight(.medium)).frame(height:44)
+            }.buttonStyle(.plain)
         } else {
-            Image(systemName:"av.remote.fill").foregroundStyle(.mint).frame(height:40)
-        }
-    }
-    var controls:some View {
-        HStack(spacing:20) {
-            if context.isStale {
-                control("refresh","arrow.clockwise","Обновить воспроизведение")
-            } else {
-                let apple=context.attributes.apple
-                let seekable = !apple || state.clock?.elapsed != nil
-                if seekable {control("backward",apple ? "gobackward.10":"backward.fill",apple ? "Назад на 10 секунд":"Перемотать назад")}
-                control("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
-                if seekable {control("forward",apple ? "goforward.10":"forward.fill",apple ? "Вперёд на 10 секунд":"Перемотать вперёд")}
-            }
-        }
-    }
-    var island:some View {
-        VStack(spacing:5) {
-            HStack(spacing:6) {
-                Text(context.isStale ? "Обновить данные":state.title)
-                    .font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
-                if !context.isStale,let total=state.clock?.duration {
-                    Text("· "+PlaybackClock.format(total)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            let seekable = !apple || state.clock?.elapsed != nil
+            HStack(spacing:18) {
+                if seekable {
+                    transport("backward",apple ? "gobackward.10":"backward.fill",
+                              apple ? "Назад на 10 секунд":"Перемотать назад")
+                }
+                transport("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
+                if seekable {
+                    transport("forward",apple ? "goforward.10":"forward.fill",
+                              apple ? "Вперёд на 10 секунд":"Перемотать вперёд")
                 }
             }
+        }
+    }
+
+    // WidgetKit animates both timer views from the same interval without per-second app updates.
+    @ViewBuilder private var timeline:some View {
+        if !context.isStale,let clock=state.clock,let elapsed=clock.elapsed {
+            HStack(spacing:9) {
+                if let total=clock.duration {
+                    let width:CGFloat=total>=3600 ? 56:40
+                    if state.playing && clock.rate==1 {
+                        let start=clock.stamp.addingTimeInterval(-min(elapsed,total))
+                        let interval=start...start.addingTimeInterval(total)
+                        Text(timerInterval:interval,countsDown:false)
+                            .frame(width:width,alignment:.leading)
+                        ProgressView(timerInterval:interval,countsDown:false)
+                            .progressViewStyle(.linear).labelsHidden()
+                    } else {
+                        Text(PlaybackClock.format(min(elapsed,total)))
+                            .frame(width:width,alignment:.leading)
+                        ProgressView(value:min(elapsed,total),total:total)
+                            .progressViewStyle(.linear).labelsHidden()
+                    }
+                    Text(PlaybackClock.format(total))
+                        .frame(width:width,alignment:.trailing)
+                        .foregroundStyle(.white.opacity(0.68))
+                } else {
+                    Text("Прошло").foregroundStyle(.white.opacity(0.68))
+                    if state.playing && clock.rate==1 {
+                        Text(clock.stamp.addingTimeInterval(-elapsed),style:.timer)
+                            .frame(width:60,alignment:.leading)
+                    } else {Text(PlaybackClock.format(elapsed))}
+                }
+            }
+            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+            .tint(.white).accessibilityElement(children:.combine)
+        }
+    }
+
+    var island:some View {
+        VStack(spacing:4) {
+            title
+            timeline
             controls
-        }.foregroundStyle(.white).dynamicTypeSize(...DynamicTypeSize.large)
-            .padding(.horizontal,8).padding(.bottom,5)
+        }
+        .foregroundStyle(.white).dynamicTypeSize(...DynamicTypeSize.large)
+        .padding(.horizontal,12).padding(.bottom,3)
     }
     var body:some View {
-        VStack(spacing:8) {
+        VStack(spacing:6) {
             HStack(spacing:10) {
-                Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill")
-                    .font(.title2).foregroundStyle(.mint)
+                source.background(.white.opacity(0.10),in:RoundedRectangle(cornerRadius:10))
                 VStack(alignment:.leading,spacing:2) {
-                    Text(context.attributes.deviceName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Text(context.isStale ? "Обновите воспроизведение":state.title)
-                        .font(.subheadline.weight(.semibold)).lineLimit(1).privacySensitive()
+                    Text(context.attributes.deviceName)
+                        .font(.caption).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                    title
                 }
                 Spacer(minLength:0)
                 close
             }
-            if !context.isStale,let clock=state.clock,let elapsed=clock.elapsed {
-                HStack(spacing:8) {
-                    if clock.rate==1 {
-                        let start=clock.stamp.addingTimeInterval(-elapsed)
-                        if let duration=clock.duration {
-                            Text(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
-                                .frame(width:64,alignment:.leading)
-                            ProgressView(timerInterval:start...start.addingTimeInterval(duration),countsDown:false)
-                                .labelsHidden().tint(.mint)
-                            Text(PlaybackClock.format(duration))
-                        } else {
-                            Text(start,style:.timer)
-                        }
-                    } else {
-                        Text(clock.label(at:clock.stamp))
-                        Spacer()
-                    }
-                }.monospacedDigit().font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
+            timeline
             controls
-        }.foregroundStyle(.white)
+        }.foregroundStyle(.white).dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 }
 
@@ -345,12 +373,12 @@ struct BeamPlayerWidget:Widget {
     var body:some WidgetConfiguration {
         ActivityConfiguration(for:BeamPlayer.self) { context in
             PlayerPanel(context:context).padding(.horizontal,16).padding(.vertical,10)
-                .activityBackgroundTint(Color(red:0.06,green:0.08,blue:0.11))
+                .activityBackgroundTint(Color(white:0.07))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    PlayerPanel(context:context).islandTime
+                    PlayerPanel(context:context).source
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     PlayerPanel(context:context).close
@@ -359,12 +387,12 @@ struct BeamPlayerWidget:Widget {
                     PlayerPanel(context:context).island
                 }
             } compactLeading: {
-                Image(systemName:"av.remote.fill").foregroundStyle(.mint)
+                Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill").foregroundStyle(.white)
             } compactTrailing: {
-                Image(systemName:context.isStale ? "arrow.clockwise":(context.state.playing ? "waveform":"pause.fill"))
-                    .foregroundStyle(.mint)
+                Image(systemName:context.isStale ? "clock":(context.state.playing ? "waveform":"pause.fill"))
+                    .foregroundStyle(.white)
             } minimal: {
-                Image(systemName:"av.remote.fill").foregroundStyle(.mint)
+                Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill").foregroundStyle(.white)
             }
         }
     }

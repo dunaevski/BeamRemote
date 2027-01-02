@@ -70,6 +70,11 @@ let testIcon=Data([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,96,0,0,0,
 let catalogReply="org.demo/.Activity\r\nBEAM\torg.demo/org.demo.Activity\t"+Data("Кино".utf8).base64EncodedString()+"\t"+testIcon.base64EncodedString()+"\norg.test/.Main\nBEAM\tbad.app/.App'\tAAAA\t\n"
 let testCatalog=StickCatalog(catalogReply)
 precondition(testCatalog.components.count==2 && testCatalog.names["org.demo"]=="Кино" && testCatalog.icons["org.demo"]==testIcon)
+for (side,ok) in [(UInt8(192),true),(UInt8(128),false)] {
+    var icon=testIcon;icon[19]=side;icon[23]=side
+    let reply=StickCatalog("BEAM\torg.demo/.Main\tQXBw\t"+icon.base64EncodedString()+"\n")
+    precondition((reply.icons["org.demo"]==icon)==ok)
+}
 print("MiLink packets, HDMI 3, long presses and ADB icon data OK")
 let order=[Tile("First","one"),Tile("Second","two"),Tile("Third","three")]
 var display=Device(.projector)
@@ -354,6 +359,16 @@ dumpsys(){ echo 'mCurrentFocus=Window{u0 org.smarttube.stable/.BrowseActivity}';
 precondition(!ProjectorCommand.accepted(shellReply(hdmiMocks+hdmiScript,Data())))
 let externalMocks=hdmiMocks.replacingOccurrences(of:"org.smarttube.stable/.BrowseActivity",with:"com.xiaomi.mitv.tvplayer/.ExternalSourceActivity")
 precondition(shellReply(externalMocks+hdmiScript,Data())=="BEAM_DONE\n")
+precondition(hdmiScript.utf8.count<1018 && ProjectorCommand.hdmi3.script(preferProjectivy:true).utf8.count<1018)
+func hdmiSwitch(port:Int)->String {
+    shellReply("""
+    sleep(){ :; }
+    am(){ echo AM >&2; echo 'Status: ok'; }
+    dumpsys(){ echo 'mCurrentFocus=Window{u0 com.xiaomi.mitv.tvplayer/.ExternalSourceActivity}'; echo 'mActivePortId: \(port)'; }
+
+    """+hdmiScript.replacingOccurrences(of:"result=$(",with:"echo SWITCH; result=$("),Data())
+}
+precondition(hdmiSwitch(port:3)=="BEAM_DONE\n" && hdmiSwitch(port:1)=="SWITCH\nBEAM_DONE\n")
 print("Projector pause/resume and HDMI focus checks OK")
 
 let ordinary=TVSearchRequest("Beam123")!.smartTubeCommand
@@ -445,6 +460,37 @@ let tubePaused="""
   state=PlaybackState {state=2, position=159578, buffered position=195699, speed=0.0, updated=1692819}
   metadata:size=8, description=Название ролика, Автор, null
 """
+let seekable=AndroidPlayback.parseProjector("BEAM_UP 1692.819 1.0\nmCurrentFocus=Window{1 u0 org.smarttube.stable/.Main}\n"+tubePaused.replacingOccurrences(of:"active=false",with:"active=true"))
+precondition(seekable?.controls==1 && seekable?.playing==false)
+precondition(AndroidPlayback.parseProjector("BEAM_UP 1692.819 1.0\nmCurrentFocus=Window{1 u0 org.smarttube.stable/.Main}\n"+tubePaused)?.controls==0)
+// On Android 6 the key goes straight to the session, "input" is only the fallback.
+func projectorMock(_ sessions:Int,_ works:Bool)->String {"""
+    F=$(mktemp); echo 3 > "$F"; trap 'rm -f "$F"' EXIT
+    getprop(){ echo 23; }
+    sleep(){ :; }
+    service(){ echo "KEY ${15}" >&2; \(works ? "[ ${15} = 127 ] && echo 2 > \"$F\"":":"); }
+    dumpsys(){ for i in 1 \(sessions==2 ? "2":""); do echo "package=org.smarttube.stable"; echo "active=true"; echo "state=PlaybackState {state=$(cat "$F"), position=1}"; done; }
+    input(){ echo INPUT; }
+
+    """}
+let quickPause=ProjectorCommand.playback.script(preferProjectivy:false)
+precondition(quickPause.utf8.count<1018)
+precondition(shellReply(projectorMock(2,true)+quickPause,Data())=="BEAM_DONE\n")
+precondition(shellReply(projectorMock(2,false)+quickPause,Data()).contains("INPUT"))
+let busy=projectorMock(2,false).replacingOccurrences(of:"echo 3 >",with:"echo 6 >").replacingOccurrences(of:">&2",with:"")
+precondition(shellReply(busy+quickPause,Data())=="BEAM_DONE\n" && quickPause.contains("6) k 127"))
+precondition(ProjectorCommand.playback.script(preferProjectivy:false,playing:true).contains("6) k 126"))
+precondition(shellReply(projectorMock(1,true)+quickPause,Data()).contains("INPUT"))
+precondition(SessionKey.Shift(10).map{[$0.forward,$0.back]}==[1,1] && SessionKey.Shift(-10).map{[$0.forward,$0.back]}==[0,2])
+precondition(SessionKey.Shift(600).map{[$0.forward,$0.back]}==[40,0] && SessionKey.Shift(1)==nil && SessionKey.Shift(.nan)==nil)
+for seconds in stride(from:-3600.0,through:3600,by:5) where seconds != 0 {
+    let shift=SessionKey.Shift(seconds)!
+    precondition(shift.seconds==seconds && shift.forward>=0 && shift.back>=0)
+}
+let longShift=SessionKey.Shift(-36000)!
+precondition(longShift.script.utf8.count<1018 && shellReply(projectorMock(2,true)+SessionKey.Shift(70)!.script,Data())=="BEAM_DONE\n")
+precondition(!ProjectorCommand.accepted(shellReply("getprop(){ echo 34; }\n"+longShift.script,Data())))
+print("Projector quick pause and SmartTube seek OK")
 let vlcPlaying="""
   package=org.videolan.vlc
   active=true
@@ -585,6 +631,35 @@ let sealed=WidgetRelay.seal(relayed,relayKey)!
 precondition(WidgetRelay.open(sealed,extensionKey)?.rooms.first?.media==automaticWidget.media)
 precondition(WidgetRelay.open(sealed,strangerKey)==nil && WidgetRelay.open(sealed.dropLast(),relayKey)==nil)
 precondition(sealed.range(of:Data((automaticWidget.media ?? "?").utf8))==nil)
+// Side keys: presses count, putting the phone's level back does not.
+var keys=VolumeSteps(0.5)
+precondition(keys.change(0.5625)==true && keys.change(0.625)==true && keys.change(0.5)==nil)
+precondition(keys.change(0.4375)==false && keys.change(0.5)==nil && keys.change(0.9)==nil)
+precondition(VolumeSteps(0).rest>0 && VolumeSteps(1).rest<1)
+var quiet=VolumeSteps(0)
+precondition(quiet.change(0.0625)==nil && quiet.change(0)==false)
+// The screen rests only when the phone lies still with its face down.
+var face=FacePosture()
+for _ in 0..<30 {face.add(0,0,-1)}
+precondition(!face.down && !face.resting(near:true))
+face.add(0,0,1)
+precondition(!face.down)
+for _ in 0..<2 {face.add(0,0,1)}
+precondition(face.down && face.resting(near:true) && !face.resting(near:false))
+for _ in 0..<17 {face.add(0,0,1)}
+precondition(face.resting(near:false))
+face.add(0,0.7,0.5)
+precondition(!face.down && !face.resting(near:true))
+// Held above the face: it points down, but the hand keeps moving.
+var held=FacePosture()
+for step in 0..<60 {held.add(step%2==0 ? 0.05:0,0,0.97)}
+precondition(!held.down && !held.resting(near:false))
+// The widget offers ten-second steps only while it shows a video that supports them.
+var steps=automaticWidget
+steps.media="Фильм";steps.skip=true
+precondition(steps.skips && steps.fresh(at:.distantFuture).skips==false)
+steps.skip=nil
+precondition(!steps.skips)
 let relayPorts:[UInt16]=[47731,47732]
 let relay=RelayServer(relayKey,ports:relayPorts)
 let relayCheck1=await WidgetRelay.fetch(extensionKey,ports:relayPorts)
@@ -597,6 +672,27 @@ for _ in 0..<20 {
     try await Task.sleep(nanoseconds:50_000_000)
 }
 precondition(received?.room==relayed.room && received?.rooms.first?.projectorHost==automaticWidget.projectorHost)
+// A reload right after waking up must already find the new state.
+for round in 1...5 {
+    var next=relayed
+    next.room="round \(round)"
+    relay.publish(next);relay.restart()
+    await withCheckedContinuation{done in relay.whenReady {done.resume()}}
+    let fresh=await WidgetRelay.fetch(extensionKey,ports:relayPorts)
+    precondition(fresh?.room==next.room)
+}
+// The app may sleep only after the widget has read the latest state.
+final class Flag:@unchecked Sendable {var on=false}
+let wasRead=Flag(),timedOut=Flag()
+relay.publish(relayed);relay.whenRead(within:5) {wasRead.on=true}
+try await Task.sleep(nanoseconds:200_000_000)
+precondition(!wasRead.on)
+let readCheck=await WidgetRelay.fetch(extensionKey,ports:relayPorts)
+try await Task.sleep(nanoseconds:100_000_000)
+precondition(readCheck != nil && wasRead.on)
+relay.publish(relayed);relay.whenRead(within:0.1) {timedOut.on=true}
+try await Task.sleep(nanoseconds:300_000_000)
+precondition(timedOut.on)
 let relayCheck2=await WidgetRelay.fetch(strangerKey,ports:relayPorts)
 precondition(relayCheck2==nil)
 relay.restart()
@@ -671,6 +767,7 @@ precondition(tone(500,0.1).count==quietVoice.process(tone(500,0.1)).count && qui
 let ytPanel="BEAM_YT_PANEL 1:02 31:07\n"
 let ytRaw="BEAM_MEDIA 3 62000 -1 1.0 "+richTitle+" 1 com.google.android.youtube.tv"
 let ytVideo=AndroidPlayback.parse(ytPanel+ytRaw)!
+precondition(ytVideo.package=="com.google.android.youtube.tv" && playingVLC.package=="org.videolan.vlc")
 precondition(ytVideo.youtube && ytVideo.clock?.duration==1867 && ytVideo.controls==1)
 precondition(AndroidPlayback.parse(ytPanel+ytRaw.replacingOccurrences(of:" -1 ",with:" 120000 "))?.clock?.duration==120)
 precondition(AndroidPlayback.parse(ytPanel+ytRaw.replacingOccurrences(of:"youtube.tv",with:"other"))?.clock?.duration==nil)

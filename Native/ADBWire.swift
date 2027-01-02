@@ -46,10 +46,10 @@ struct StickCatalog {
                let name=String(data:bytes,encoding:.utf8),!name.isEmpty {
                 names[entry.key]=String(name.prefix(128))
             }
-            if fields[3].count<100_000,let bytes=Data(base64Encoded:String(fields[3])),
+            if fields[3].count<220_000,let bytes=Data(base64Encoded:String(fields[3])),
                bytes.count>24 {
                 let icon=bytes.starts(with:[137,80,78,71,13,10,26,10]) &&
-                    bytes[16..<24].elementsEqual([0,0,0,96,0,0,0,96])
+                    [96,192].contains(bytes[19]) && bytes[16..<24].elementsEqual([0,0,0,bytes[19],0,0,0,bytes[19]])
                 let banner=bytes.starts(with:[255,216,255]) && bytes.suffix(2).elementsEqual([255,217])
                 if icon || banner {icons[entry.key]=bytes}
             }
@@ -157,14 +157,58 @@ enum ProjectorMic {
 
 // Only fixed projector actions are sent. The source number is a Xiaomi
 // ExternalSourceActivity input ID, not an Android key code.
+// Android 6 starts Java for every "input" call, which takes over a second.
+// The media session service accepts the same key at once. Checked on SDK 23 only.
+enum SessionKey {
+    static let send="k(){ service call media_session 3 i32 1 i32 2 i32 -1 i32 257 i32 0 i32 $1 i32 0 i32 0 i32 0 i32 0 i64 0 i64 0 i32 0 >/dev/null; }"
+    static let old="[ \"$(getprop ro.build.version.sdk 2>/dev/null)\" = 23 ]"
+    // SmartTube moves 15 seconds forward and 5 seconds back for each key.
+    struct Shift:Equatable {
+        let forward:Int,back:Int
+        var seconds:Double {Double(forward*15-back*5)}
+        init?(_ seconds:Double){
+            guard seconds.isFinite,abs(seconds)<86400 else{return nil}
+            let steps=Int((seconds/5).rounded())
+            guard steps != 0 else{return nil}
+            forward=steps>0 ? (steps+2)/3:0
+            back=forward*3-steps
+        }
+        var script:String {
+            """
+            \(SessionKey.old) && dumpsys media_session | grep -A14 package=org.smarttube.stable | grep -q active=true || { echo BEAM_NO_SEEK; exit; }
+            \(SessionKey.send)
+            r(){ n=$2; while [ $n -ge 4 ]; do k $1 & k $1 & k $1 & k $1 & wait; n=$((n-4)); done; while [ $n -gt 0 ]; do k $1; n=$((n-1)); done; }
+            r 90 \(forward); r 89 \(back); echo BEAM_DONE
+            """
+        }
+        var timeout:TimeInterval {5+Double(forward+back)/50}
+    }
+}
+
 enum ProjectorCommand {
     case recent, quickMenu, hdmi3, appSwitch, playback, mediaSession, home
-    func script(preferProjectivy:Bool)->String {
+    func script(preferProjectivy:Bool,playing:Bool?=nil)->String {
         switch self {
         case .home:return "input keyevent 3 && echo BEAM_DONE"
         case .playback:
             // SmartTube handles KEYCODE_MEDIA_PLAY_PAUSE in its player.
+            // It reports 6 while buffering, both paused and playing, so the app says what it wants.
             return """
+            \(SessionKey.send)
+            s(){ l=$(dumpsys media_session | grep state=PlaybackState | head -1); l=${l%%,*}; echo ${l##*=}; }
+            if \(SessionKey.old) && [ "$(dumpsys media_session | grep -c active=true)" = 2 ]; then
+              case "$(s)" in
+                6) k \(playing==true ? 126:127); echo BEAM_DONE; exit;;
+                3) k 127; w=2;;
+                2) k 126; w=36;;
+                *) w=;;
+              esac
+              for i in 1 2 3 4 5 6 7 8; do
+                [ -n "$w" ] || break
+                case "$w" in *$(s)*) echo BEAM_DONE; exit;; esac
+                sleep 0.1
+              done
+            fi
             out=$(input dpad keyevent 85 2>&1)
             if [ $? = 0 ] && [ -z "$out" ]; then echo BEAM_DPAD; echo BEAM_DONE
             else input keyevent 85 && echo BEAM_DONE; fi
@@ -215,10 +259,9 @@ enum ProjectorCommand {
             let first=preferProjectivy ? launcher:xiaomi
             let second=preferProjectivy ? xiaomi:launcher
             return """
-            external() {
-              sleep 1
-              dumpsys window | grep 'mCurrentFocus=' | grep -q 'com.xiaomi.mitv.tvplayer/.*ExternalSourceActivity'
-            }
+            shown() { dumpsys window | grep 'mCurrentFocus=' | grep -q 'com.xiaomi.mitv.tvplayer/.*ExternalSourceActivity'; }
+            external() { sleep 1; shown; }
+            if shown && dumpsys hdmi_control | grep -q 'mActivePortId[:=] *3'; then echo BEAM_DONE; exit; fi
             result=$(\(first) 2>&1)
             if echo "$result" | grep -q '^Status: ok' && ! echo "$result" | grep -qi 'task has been brought' && external; then
               echo BEAM_DONE
@@ -553,7 +596,9 @@ struct AndroidPlayback:Equatable {
     var clock:PlaybackClock?
     var smartTube=false
     var controls=0
+    var buffering=false
     var youtube=false
+    var package=""
     static func panelQuery(file:String,size:Int)->String {
         """
         umask 077
@@ -597,12 +642,13 @@ struct AndroidPlayback:Equatable {
             let clock=PlaybackClock(elapsed:Double(fields[2]).map{$0/1000},duration:Double(fields[3]).map{$0/1000},
                                     rate:running ? Double(fields[4]) ?? 1:0)
             let flags=fields.count>=7 && title.count<=160 ? Int(fields[6]) ?? 0:0
-            let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,controls:flags,youtube:fields.count==8 && fields[7]=="com.google.android.youtube.tv")
+            let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,controls:flags,youtube:fields.count==8 && fields[7]=="com.google.android.youtube.tv",
+                                     package:fields.count==8 ? String(fields[7]):"")
             if running {return item}
             if rich==nil {rich=item}
         }
         var clock:PlaybackClock?
-        var youtube=false,uptime:Double?
+        var youtube=false,uptime:Double?,package=""
         var active=true,playing:Bool?,paused:AndroidPlayback?
         for line in reply.components(separatedBy:.newlines) {
             let field=line.trimmingCharacters(in:.whitespaces)
@@ -610,7 +656,8 @@ struct AndroidPlayback:Equatable {
             if field.hasPrefix("BEAM_UP ") {
                 uptime=field.split(separator:" ").dropFirst().first.flatMap{Double($0)}
             } else if field.hasPrefix("package=") {
-                youtube=field=="package=com.google.android.youtube.tv"
+                package=String(field.dropFirst(8))
+                youtube=package=="com.google.android.youtube.tv"
                 active=true;playing=nil
             } else if field.hasPrefix("active=") {
                 active = !field.hasPrefix("active=false")
@@ -638,7 +685,7 @@ struct AndroidPlayback:Equatable {
                 let names=parts.filter{!$0.isEmpty && $0 != "null"}
                 let title=names.joined(separator:", ")
                 guard !title.isEmpty else{continue}
-                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,youtube:youtube)
+                let item=AndroidPlayback(title:String(title.prefix(160)),playing:running,clock:clock,youtube:youtube,package:package)
                 if running {return item}
                 if paused==nil {paused=item}
             }
@@ -651,7 +698,8 @@ struct AndroidPlayback:Equatable {
         var panelPosition:Double?,panelDuration:Double?
         var uptime:Double?,focus:String?,package:String?
         var background:AndroidPlayback?
-        var pending:(playing:Bool,clock:PlaybackClock?)?
+        var active=false
+        var pending:(playing:Bool,clock:PlaybackClock?,buffering:Bool)?
         var focused:AndroidPlayback?
         func finish(_ title:String="") {
             guard let state=pending else{return}
@@ -660,8 +708,11 @@ struct AndroidPlayback:Equatable {
             let name=package=="org.smarttube.stable" ? title.components(separatedBy:" • ")[0]:title
             var item=AndroidPlayback(title:name.isEmpty ? "Плеер не передал название":String(name.prefix(160)),
                                      playing:state.playing,clock:state.clock)
+            item.buffering=state.buffering
+            item.package=package ?? ""
             if focus != nil && package==focus {
                 item.smartTube=package=="org.smarttube.stable"
+                item.controls=item.smartTube && active ? 1:0
                 if item.smartTube,let total=panelDuration,
                    let elapsed=state.clock?.elapsed,elapsed<=total,
                    panelPosition.map({$0<=total && abs($0-elapsed)<=8}) ?? true {
@@ -685,10 +736,12 @@ struct AndroidPlayback:Equatable {
                 focus=field[..<slash].split(separator:" ").last.map(String.init)
             } else if field.hasPrefix("package=") {
                 finish()
+                active=false
                 package=String(field.dropFirst(8))
             } else if field.hasPrefix("active=") {
                 // Inactive SmartTube sessions are valid, including on pause in the foreground.
-                continue
+                // They only lose the seek keys.
+                active=field.hasPrefix("active=true")
             } else if field.hasPrefix("state=") {
                 finish()
                 guard let start=field.range(of:"{state=") else{continue}
@@ -707,7 +760,7 @@ struct AndroidPlayback:Equatable {
                     elapsed=position+max(0,uptime-updated/1000)*rate
                 }
                 let clock=PlaybackClock(elapsed:elapsed,duration:nil,rate:rate)
-                pending=(running,clock)
+                pending=(running,clock,buffering)
             } else if field.hasPrefix("metadata"),let start=field.range(of:"description=") {
                 let parts=field[start.upperBound...].components(separatedBy:", ")
                 finish(parts.filter{!$0.isEmpty && $0 != "null"}.joined(separator:", "))

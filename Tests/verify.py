@@ -30,9 +30,15 @@ for target in targets:
         assert dex.startswith(b'dex\n') and len(dex)<65536 and b'BEAM_PANEL ' in dex
 app,widget=[plistlib.loads(Path(p).read_bytes()) for p in ['Info.plist','Widgets/Info.plist']]
 for key in ['CFBundleVersion','CFBundleShortVersionString','BeamGroup']:assert app[key]==widget[key]
-folder=Path('Assets.xcassets/AppIcon.appiconset')
-icon=folder/json.loads((folder/'Contents.json').read_text())['images'][0]['filename']
-assert struct.unpack('>IIBB',icon.read_bytes()[16:26])==(1024,1024,8,2)
+alternates=['AppIconRing','AppIconRemote']
+for name in ['AppIcon']+alternates:
+    folder=Path('Assets.xcassets')/(name+'.appiconset')
+    icon=folder/json.loads((folder/'Contents.json').read_text())['images'][0]['filename']
+    assert struct.unpack('>IIBB',icon.read_bytes()[16:26])==(1024,1024,8,2),name
+for cid in objects[targets[0]['buildConfigurationList']]['buildConfigurations']:
+    assert objects[cid]['buildSettings']['ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES'].split()==alternates
+settings=Path('App/Settings.swift').read_text()
+assert all('"'+name+'"' in settings for name in alternates)
 print('Beam: targets, versions, shared inputs, app icon and resources OK')
 workflow=Path('.github/workflows/beam.yml').read_text()
 assert 'path: Beam.ipa' in workflow and '*.ipa' not in workflow

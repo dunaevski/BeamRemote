@@ -88,6 +88,10 @@ final class RelayServer:@unchecked Sendable {
     private let ready:@Sendable()->Void
     private var listener:NWListener?
     private var payload=Data()
+    private var open=false
+    private var waiting=[@Sendable()->Void]()
+    private var round=0
+    private var unread=[(round:Int,done:@Sendable()->Void)]()
     init(_ key:SymmetricKey,ports:[UInt16]=WidgetRelay.ports,ready:@escaping @Sendable()->Void={}) {
         self.key=key;self.ports=ports;self.ready=ready
     }
@@ -95,6 +99,7 @@ final class RelayServer:@unchecked Sendable {
         queue.async {
             guard let data=WidgetRelay.seal(state,self.key) else{return}
             self.payload=data
+            self.round+=1
             if self.listener==nil {self.listen(0)}
         }
     }
@@ -106,10 +111,37 @@ final class RelayServer:@unchecked Sendable {
         }
     }
     func stop() {queue.async {self.stopListener()}}
+    // A widget that reloads before the listener is back draws the old state and keeps it.
+    func whenReady(_ work:@escaping @Sendable()->Void) {
+        queue.async {
+            if self.open {work();return}
+            self.waiting.append(work)
+            self.queue.asyncAfter(deadline:.now()+1) {self.release()}
+        }
+    }
+    // Runs once the state published last has been read, or after the time limit.
+    func whenRead(within seconds:Double,_ work:@escaping @Sendable()->Void) {
+        queue.async {
+            let round=self.round
+            self.unread.append((round,work))
+            self.queue.asyncAfter(deadline:.now()+seconds) {self.finish(round)}
+        }
+    }
+    private func finish(_ round:Int) {
+        let list=unread.filter{$0.round<=round}
+        unread.removeAll{$0.round<=round}
+        for item in list {item.done()}
+    }
+    private func release() {
+        let list=waiting
+        waiting=[]
+        for work in list {work()}
+    }
     private func stopListener() {
         listener?.stateUpdateHandler=nil
         listener?.cancel()
         listener=nil
+        open=false
     }
     private func listen(_ index:Int) {
         guard index<ports.count,let port=NWEndpoint.Port(rawValue:ports[index]) else{return}
@@ -120,15 +152,17 @@ final class RelayServer:@unchecked Sendable {
         listener=item
         item.newConnectionHandler={ [weak self] connection in
             guard let self else{connection.cancel();return}
+            let round=self.round
             connection.start(queue:self.queue)
             connection.send(content:self.payload,contentContext:.finalMessage,isComplete:true,
-                            completion:.contentProcessed{_ in
+                            completion:.contentProcessed{error in
+                if error==nil {self.finish(round)}
                 self.queue.asyncAfter(deadline:.now()+1){connection.cancel()}
             })
         }
         item.stateUpdateHandler={ [weak self,weak item] state in
             guard let self,let item,self.listener===item else{return}
-            if case .ready=state {self.ready()}
+            if case .ready=state {self.open=true;self.ready();self.release()}
             if case .failed=state {self.stopListener();self.listen(index+1)}
         }
         item.start(queue:queue)
@@ -142,6 +176,15 @@ final class RelayServer:@unchecked Sendable {
     private static let server=WidgetRelay.key(Bundle.main.bundleURL).map {
         RelayServer($0) {WidgetCenter.shared.reloadTimelines(ofKind:"BeamRoom")}
     }
+    static func reload() {
+        guard let server else{WidgetCenter.shared.reloadTimelines(ofKind:"BeamRoom");return}
+        server.whenReady {WidgetCenter.shared.reloadTimelines(ofKind:"BeamRoom")}
+    }
+    // iOS redraws the widget when an intent returns, so the new state must be available by then.
+    static func settled()async {
+        guard let server else{return}
+        await withCheckedContinuation{done in server.whenReady {done.resume()}}
+    }
     static func publish(_ state:WidgetState) {
         guard let server else{return}
         if observer==nil {
@@ -151,8 +194,17 @@ final class RelayServer:@unchecked Sendable {
         }
         server.publish(state)
         // A background command may have resumed a suspended app.
-        if UIApplication.shared.applicationState == .background,published.timeIntervalSinceNow < -20 {server.restart()}
+        if UIApplication.shared.applicationState == .background,published.timeIntervalSinceNow < -5 {server.restart()}
         published=Date()
+        // iOS redraws the widget about three seconds after a tap. Stay awake until it has read this state.
+        if UIApplication.shared.applicationState == .background {
+            let lease=UIApplication.shared.beginBackgroundTask(withName:"Beam widget")
+            if lease != .invalid {
+                server.whenRead(within:8) {
+                    Task { @MainActor in UIApplication.shared.endBackgroundTask(lease) }
+                }
+            }
+        }
     }
 }
 #endif

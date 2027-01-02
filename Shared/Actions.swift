@@ -134,6 +134,7 @@ struct BeamPlayer:ActivityAttributes {
         let title:String
         let playing:Bool
         let clock:PlaybackClock?
+        var skip:Bool?=nil
     }
     let session:UUID
     let deviceID:UUID

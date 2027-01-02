@@ -19,16 +19,24 @@ public final class BeamCatalog {
     private static String image(Drawable d) {
         if(d==null)return "";
         int w=d.getIntrinsicWidth(), h=d.getIntrinsicHeight();
-        if(w<=0 || h<=0){w=96;h=96;}
-        float ratio=96f/Math.max(w,h);
-        int x=(96-Math.round(w*ratio))/2,y=(96-Math.round(h*ratio))/2;
-        Bitmap bitmap=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888);
-        d.setBounds(x,y,96-x,96-y);
+        if(w<=0 || h<=0){w=192;h=192;}
+        float ratio=192f/Math.max(w,h);
+        int x=(192-Math.round(w*ratio))/2,y=(192-Math.round(h*ratio))/2;
+        Bitmap bitmap=Bitmap.createBitmap(192,192,Bitmap.Config.ARGB_8888);
+        d.setBounds(x,y,192-x,192-y);
         d.draw(new Canvas(bitmap));
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         bitmap.compress(Bitmap.CompressFormat.PNG,100,out);
         bitmap.recycle();
         return Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP);
+    }
+    // The TV itself uses 96 px launcher icons. Ask for the largest one in the package.
+    private static Drawable drawable(PackageManager pm,String pkg,android.content.pm.ApplicationInfo app) {
+        try {
+            Drawable sharp=pm.getResourcesForApplication(app).getDrawableForDensity(app.icon,640,null);
+            if(sharp!=null)return sharp;
+        } catch(Exception ignored) {}
+        return pm.getDrawable(pkg,app.icon,app);
     }
     // One authorized ADB operation. Do not dump the window or return field contents.
     private static boolean setFocusedText(String text) {
@@ -193,9 +201,14 @@ public final class BeamCatalog {
             System.out.println("BEAM_MEDIA "+state.getState()+" "+position+" "+duration+" "+speed+" "+encoded+" "+((seek?1:0)+(rate?2:0))+" "+controller.getPackageName());
         }
     }
+    // ActivityThread.main prepares mainline services such as media sessions, systemMain does not.
+    private static void prepare(Class<?> thread) {
+        try {thread.getMethod("initializeMainlineModules").invoke(null);} catch(Exception older) { /* before Android 12 */ }
+    }
     public static void main(String[] args)throws Exception {
         Looper.prepareMainLooper();
         Class<?> thread=Class.forName("android.app.ActivityThread");
+        prepare(thread);
         Object runtime=thread.getMethod("systemMain").invoke(null);
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
         system=context;
@@ -205,7 +218,7 @@ public final class BeamCatalog {
             return;
         }
         if((args.length==1 && (args[0].equals("media") || args[0].equals("youtube"))) || (args.length==3 && (args[0].equals("seek") || args[0].equals("rate")))){
-            try {playback(context,args);} catch(Exception unavailable) { /* dumpsys fallback */ }
+            try {playback(context,args);} catch(Exception unavailable) {unavailable.printStackTrace();}
             if(args[0].equals("youtube"))panelTime(true);
             System.out.flush();
             return;
@@ -242,7 +255,7 @@ public final class BeamCatalog {
                 // ResolveInfo may return the same generic launcher drawable for every activity.
                 android.content.pm.ApplicationInfo app=info.activityInfo.applicationInfo;
                 if(app!=null && app.icon!=0){
-                    try{icon=image(pm.getDrawable(pkg,app.icon,app));}catch(RuntimeException ignored){}
+                    try{icon=image(drawable(pm,pkg,app));}catch(RuntimeException ignored){}
                 }
                 if(icon.isEmpty()){
                     try{icon=image(info.loadIcon(pm));}catch(RuntimeException ignored){}

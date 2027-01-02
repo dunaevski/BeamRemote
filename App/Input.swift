@@ -266,10 +266,10 @@ struct InputSheet:View {
                         if panel.isSearch {
                             Text(panel == .smartTube ? "Назовите запрос для SmartTube.":"Назовите запрос. После паузы он откроется на устройстве.")
                                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            Button("Ввести вручную"){draft=speech.transcript;speech.stop();typing=true;focused=true;speech.error=""}
+                            Button("Ввести вручную"){draft=speech.transcript;speech.stop();typing=true;focused=true;speech.error=""}.glassButton()
                         }
                     }
-                    if !typing && (!error.isEmpty || !speech.error.isEmpty) {Text(error.isEmpty ? speech.error:error).foregroundStyle(.red)}
+                    if !typing && (!error.isEmpty || !speech.error.isEmpty) {Text(error.isEmpty ? speech.error:error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)}
                 }.padding(.horizontal,16).padding(.vertical,typing ? 6:20)
             }
             .safeAreaInset(edge:.bottom,spacing:0){
@@ -278,9 +278,9 @@ struct InputSheet:View {
                         if panel.isSearch {
                             HStack {
                                 Button{submitField()}label:{Label("Ввести",systemImage:"keyboard").frame(maxWidth:.infinity)}
-                                    .buttonStyle(.bordered)
+                                    .glassButton()
                                 Button{submitSearch()}label:{Label("Найти",systemImage:"magnifyingglass").frame(maxWidth:.infinity)}
-                                    .buttonStyle(.borderedProminent)
+                                    .glassButton(prominent:true)
                             }.controlSize(.large).padding(.horizontal,12)
                             .disabled(speech.active || sending || draft.isEmpty || draft.utf8.count>512)
                         }
@@ -292,11 +292,13 @@ struct InputSheet:View {
             .toolbar{
                 if !typing {
                     ToolbarItem(placement:.cancellationAction){
-                        Button{close()}label:{Label("Закрыть",systemImage:"xmark")}
+                        CloseButton{close()}
                     }
                 }
             }
         }
+        // Typing needs one line above the keyboard, so the window stays small.
+        .presentationDetents(panel == .keyboard ? [.height(180),.large]:typing ? [.height(240)]:[.medium,.large])
         .task{
             if panel.isSearch {listen()}
             else {typing=true;await Task.yield();if !Task.isCancelled {focused=true}}
@@ -584,11 +586,11 @@ struct SiriSheet:View {
             Text(voice.error.isEmpty ? (voice.listening ? (voice.heardAudio ? "Слышу вас…":"Слушаю…"):"Передаю Siri на Apple TV…"):voice.error)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             if !voice.error.isEmpty {
-                Button("Поиск диктовкой"){voice.stop(home);home.openPanel(.search)}
+                Button("Поиск диктовкой"){voice.stop(home);home.openPanel(.search)}.glassButton()
             }
             Button(voice.listening ? "Завершить":"Закрыть"){
                 if voice.listening {voice.finish()} else {voice.stop(home);dismiss()}
-            }.buttonStyle(.borderedProminent).controlSize(.large)
+            }.glassButton(prominent:true).controlSize(.large)
         }.padding()
         .task {
             await voice.start(home)
@@ -611,10 +613,10 @@ struct StickVoiceSheet:View {
             Text(voice.error.isEmpty ? (voice.listening ? (voice.heardAudio ? "Слышу вас…":"Слушаю…"):"Открываю Ассистента на стике…"):voice.error)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             if !voice.error.isEmpty {
-                Button("Поиск диктовкой"){voice.stop();home.openPanel(.search)}
+                Button("Поиск диктовкой"){voice.stop();home.openPanel(.search)}.glassButton()
             }
             Button(voice.listening ? "Завершить":"Закрыть"){voice.stop();dismiss()}
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .glassButton(prominent:true).controlSize(.large)
         }.padding()
         .task {
             await voice.start(home.d.host)

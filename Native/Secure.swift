@@ -47,19 +47,6 @@ struct TVIdentity:Codable {
     let key:Data
     let certificate:Data
     static let failure=BeamError.message("Не удалось подготовить сертификат Android TV")
-    static func legacy(_ data:Data)throws->TVIdentity {
-        var items:CFArray?
-        let options=[kSecImportExportPassphrase as String:"Beam-local"]
-        guard SecPKCS12Import(data as CFData,options as CFDictionary,&items)==errSecSuccess,
-              let rows=items as? [[String:Any]],let item=rows.first?[kSecImportItemIdentity as String],
-              CFGetTypeID(item as CFTypeRef)==SecIdentityGetTypeID() else{throw failure}
-        let identity=item as! SecIdentity
-        var key:SecKey?,cert:SecCertificate?
-        guard SecIdentityCopyPrivateKey(identity,&key)==errSecSuccess,let key,
-              SecIdentityCopyCertificate(identity,&cert)==errSecSuccess,let cert,
-              let raw=SecKeyCopyExternalRepresentation(key,nil) as Data? else{throw failure}
-        return TVIdentity(key:raw,certificate:SecCertificateCopyData(cert) as Data)
-    }
     static func generate()throws->TVIdentity {
         let attrs:[String:Any]=[kSecAttrKeyType as String:kSecAttrKeyTypeRSA,kSecAttrKeySizeInBits as String:2048]
         guard let key=SecKeyCreateRandomKey(attrs as CFDictionary,nil),
@@ -111,12 +98,36 @@ struct Backup:Codable {
     var identity:Data?
     var codes:[String:Data]
     var apple:[String:HAPCredentials]
+    // Added in 3.21, absent in older files.
+    var adb:[String:Data]?
+    var settings:[String:Bool]?
+    var created:Date?
+    static let options=["automaticPlayer","haptics","coverGlow"]
+    private static func adbAccount(_ device:Device)->String {"adb.identity."+device.id.uuidString}
     init(_ house:House)throws {
-        self.house=house; identity=try Vault.read("identity"); codes=[:]; apple=[:]
+        self.house=house; codes=[:]; apple=[:]; created=Date()
+        settings=Self.options.reduce(into:[:]){$0[$1]=UserDefaults.standard.object(forKey:$1) as? Bool}
+        identity=try Vault.read("identity");adb=[:]
         for d in house.rooms.flatMap(\.devices) {
             if d.helper {codes[d.id.uuidString]=try Vault.read(d.id.uuidString)}
             if d.kind == .apple && !d.appleID.isEmpty {apple[d.appleID]=KeychainStorage.load(for:d.appleID,allowNameFallback:false)}
+            if d.usesADB || d.projectorADB {adb?[d.id.uuidString]=try Vault.read(Self.adbAccount(d))}
         }
+    }
+    var hasKeys:Bool {identity != nil || !codes.isEmpty || !apple.isEmpty || adb?.isEmpty==false}
+    // BEAM3 is not encrypted and holds the keys: the owner keeps the file in a private place.
+    // BEAM2 is the older file with a password.
+    private static let plainMark=Data("BEAM3".utf8),sealedMark=Data("BEAM2".utf8)
+    static func isSealed(_ data:Data)->Bool {data.starts(with:sealedMark)}
+    func file()throws->Data {Self.plainMark+(try JSONEncoder().encode(self))}
+    static func open(_ data:Data)throws->Backup {
+        guard data.starts(with:plainMark) else{throw BeamError.message("Это не копия Beam")}
+        return try checked(Data(data.dropFirst(plainMark.count)))
+    }
+    private static func checked(_ json:Data)throws->Backup {
+        let b=try JSONDecoder().decode(Self.self,from:json)
+        guard b.house.valid else{throw BeamError.message("Повреждённые настройки")}
+        return b
     }
     static func derive(_ password:String,_ salt:Data)throws->SymmetricKey {
         guard password.count>=10 else{throw BeamError.message("Пароль должен содержать минимум 10 символов")}
@@ -127,19 +138,11 @@ struct Backup:Codable {
         guard result==0 else{throw BeamError.message("Ошибка защиты копии")}
         return SymmetricKey(data:key)
     }
-    func seal(_ password:String)throws->Data {
-        let salt=try Vault.random(16)
-        let box=try AES.GCM.seal(JSONEncoder().encode(self),using:Self.derive(password,salt))
-        guard let data=box.combined else{throw TVIdentity.failure}
-        return Data("BEAM2".utf8)+salt+data
-    }
     static func open(_ data:Data,_ password:String)throws->Backup {
         guard data.count>=49,data.starts(with:Data("BEAM2".utf8)) else{throw BeamError.message("Неверный формат копии")}
         let key=try derive(password,data.subdata(in:5..<21))
         let plain=try AES.GCM.open(AES.GCM.SealedBox(combined:Data(data.dropFirst(21))),using:key)
-        let b=try JSONDecoder().decode(Self.self,from:plain)
-        guard b.house.valid else{throw BeamError.message("Повреждённые настройки")}
-        return b
+        return try checked(plain)
     }
     func restore()throws {
         if let identity {
@@ -149,6 +152,10 @@ struct Backup:Codable {
         for d in house.rooms.flatMap(\.devices) {
             if d.helper,let code=codes[d.id.uuidString],code.count==16{try Vault.write(code,d.id.uuidString)}
             if d.kind == .apple,let credential=apple[d.appleID]{try KeychainStorage.save(credentials:credential,for:d.appleID)}
+            if let key=adb?[d.id.uuidString],key.count<4096 {try Vault.write(key,Self.adbAccount(d))}
+        }
+        for name in Self.options {
+            if let value=settings?[name] {UserDefaults.standard.set(value,forKey:name)}
         }
     }
 }

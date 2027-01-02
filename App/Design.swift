@@ -32,6 +32,73 @@ import UIKit
     }
 }
 
+/// Two main colors of a cover or an app icon. Empty for a gray picture.
+enum CoverColors {
+    static let setting="coverGlow"
+    static func pick(_ image:UIImage)->[Color] {
+        let side=24
+        guard let cg=image.cgImage,
+              let ctx=CGContext(data:nil,width:side,height:side,bitsPerComponent:8,bytesPerRow:side*4,space:CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels=ctx.data?.assumingMemoryBound(to:UInt8.self) else{return []}
+        ctx.clear(CGRect(x:0,y:0,width:side,height:side))
+        ctx.draw(cg,in:CGRect(x:0,y:0,width:side,height:side))
+        var bins=[(weight:CGFloat,r:CGFloat,g:CGFloat,b:CGFloat)](repeating:(0,0,0,0),count:12)
+        for i in 0..<side*side where pixels[i*4+3]>200 {
+            let r=CGFloat(pixels[i*4])/255,g=CGFloat(pixels[i*4+1])/255,b=CGFloat(pixels[i*4+2])/255
+            var h:CGFloat=0,s:CGFloat=0,v:CGFloat=0
+            guard UIColor(red:r,green:g,blue:b,alpha:1).getHue(&h,saturation:&s,brightness:&v,alpha:nil),s>0.2,v>0.15 else{continue}
+            let n=min(11,Int(h*12)),weight=s*v
+            bins[n].weight+=weight;bins[n].r+=r*weight;bins[n].g+=g*weight;bins[n].b+=b*weight
+        }
+        let order=bins.indices.sorted{bins[$0].weight>bins[$1].weight}
+        guard let first=order.first,bins[first].weight>6 else{return []}
+        // The second color has to differ, otherwise the first one is used twice.
+        let second=order.dropFirst().first{let gap=abs($0-first);return min(gap,12-gap)>=2 && bins[$0].weight>bins[first].weight*0.15} ?? first
+        return [first,second].map {n in
+            let bin=bins[n]
+            var h:CGFloat=0,s:CGFloat=0,v:CGFloat=0
+            UIColor(red:bin.r/bin.weight,green:bin.g/bin.weight,blue:bin.b/bin.weight,alpha:1).getHue(&h,saturation:&s,brightness:&v,alpha:nil)
+            return Color(hue:h,saturation:min(0.85,max(0.45,s)),brightness:max(0.6,v))
+        }
+    }
+}
+
+/// The remote's background takes the colors of what is playing.
+struct Backdrop:View {
+    @ObservedObject var home:Home
+    /// A small window keeps its own glass.
+    var clear=false
+    @AppStorage(CoverColors.setting) private var glow=true
+    @State private var colors=[Color]()
+    private var source:UIImage? {glow && home.media != nil ? home.artwork ?? home.playerIcon:nil}
+    var body:some View {
+        GeometryReader {area in
+            ZStack {
+                if !clear {Color(uiColor:.systemGroupedBackground)}
+                if let first=colors.first,let last=colors.last {
+                    ZStack {
+                        RadialGradient(colors:[first.opacity(0.5),.clear],center:UnitPoint(x:0.12,y:0.06),startRadius:0,endRadius:area.size.height*0.6)
+                        RadialGradient(colors:[last.opacity(0.42),.clear],center:UnitPoint(x:1,y:0.38),startRadius:0,endRadius:area.size.height*0.6)
+                    }.transition(.opacity)
+                }
+            }
+        }.onChange(of:source,initial:true) {_,image in
+            let next=image.map(CoverColors.pick) ?? []
+            withAnimation(.easeInOut(duration:0.6)){colors=next}
+        }.accessibilityHidden(true)
+    }
+}
+/// Panels let a little of the background through.
+struct PanelFill:ViewModifier {
+    let radius:CGFloat
+    @AppStorage(CoverColors.setting) private var glow=true
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    func body(content:Content)->some View {
+        content.background(Color(uiColor:.secondarySystemGroupedBackground).opacity(glow && !opaque ? 0.82:1),in:RoundedRectangle(cornerRadius:radius,style:.continuous))
+    }
+}
+
 /// Keeps a key lit long enough to notice even after a very short tap.
 struct Lit<Content:View>:View {
     let pressed:Bool
@@ -106,6 +173,115 @@ extension View {
     }
 }
 
+// Glass belongs to controls and small windows. Lists and text stay on a plain background.
+// Every helper has the former look for iOS 17–18.
+extension View {
+    @ViewBuilder func glassButton(prominent:Bool=false)->some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {
+            if prominent {self.buttonStyle(.glassProminent)} else {self.buttonStyle(.glass)}
+        } else if prominent {self.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)}
+        else {self.buttonStyle(.bordered).buttonBorderShape(.capsule)}
+        #else
+        if prominent {self.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)}
+        else {self.buttonStyle(.bordered).buttonBorderShape(.capsule)}
+        #endif
+    }
+    @ViewBuilder fileprivate func glassKey(_ shape:some Shape,lit:Bool)->some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {self.glassEffect(.regular.interactive(),in:shape)}
+        else {self.keyFace(shape,lit:lit,raised:true)}
+        #else
+        self.keyFace(shape,lit:lit,raised:true)
+        #endif
+    }
+}
+/// A remote key inside a window: glass with the same vibration as on the remote.
+struct GlassKeyStyle<S:Shape>:ButtonStyle {
+    let shape:S
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration:Configuration)->some View {
+        configuration.label.opacity(enabled ? 1:0.35).glassKey(shape,lit:configuration.isPressed).contentShape(shape)
+            .onChange(of:configuration.isPressed){_,down in if down {Haptics.play(.key)}}
+    }
+}
+/// Neighbouring glass shapes have to share one container.
+struct GlassGroup<Content:View>:View {
+    var spacing:CGFloat=16
+    @ViewBuilder let content:()->Content
+    var body:some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {GlassEffectContainer(spacing:spacing){content()}} else {content()}
+        #else
+        content()
+        #endif
+    }
+}
+/// The standard window buttons: a cross and a check mark since iOS 26, words before it.
+struct CloseButton:View {
+    let action:()->Void
+    var body:some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {Button(role:.close,action:action).accessibilityLabel("Закрыть")} else {Button("Закрыть",action:action)}
+        #else
+        Button("Закрыть",action:action)
+        #endif
+    }
+}
+struct SaveButton:View {
+    let action:()->Void
+    var body:some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {Button(role:.confirm,action:action).accessibilityLabel("Сохранить")} else {Button("Сохранить",action:action)}
+        #else
+        Button("Сохранить",action:action)
+        #endif
+    }
+}
+/// A white symbol on a colored tile, as in the system settings.
+struct TileLabelStyle:LabelStyle {
+    let color:Color
+    @ScaledMetric(relativeTo:.body) private var side:CGFloat=30
+    func makeBody(configuration:Configuration)->some View {
+        HStack(spacing:14) {
+            configuration.icon.font(.system(size:side*0.5,weight:.semibold)).foregroundStyle(.white)
+                .frame(width:side,height:side)
+                .background(color.gradient,in:RoundedRectangle(cornerRadius:side*0.26,style:.continuous)).accessibilityHidden(true)
+            configuration.title.foregroundStyle(Color.primary)
+        }
+    }
+}
+extension LabelStyle where Self==TileLabelStyle {
+    static func tile(_ color:Color)->TileLabelStyle {TileLabelStyle(color:color)}
+}
+extension Kind {
+    var color:Color {
+        switch self {
+        case .projector:return .indigo
+        case .stick:return .orange
+        case .apple:return Color(uiColor:.darkGray)
+        case .ya:return .red
+        case .console:return .pink
+        }
+    }
+}
+/// The top of a device window.
+struct DeviceHeader:View {
+    let kind:Kind
+    let title:String
+    let detail:String
+    var body:some View {
+        VStack(spacing:10) {
+            Image(systemName:kind.symbol).font(.system(size:34,weight:.medium)).foregroundStyle(.white)
+                .frame(width:76,height:76).background(kind.color.gradient,in:RoundedRectangle(cornerRadius:20,style:.continuous)).accessibilityHidden(true)
+            VStack(spacing:3) {
+                Text(title).font(.title2.bold())
+                if !detail.isEmpty {Text(detail).font(.subheadline).foregroundStyle(.secondary)}
+            }.multilineTextAlignment(.center)
+        }.frame(maxWidth:.infinity).accessibilityElement(children:.combine)
+    }
+}
+
 /// One quarter of the direction ring. Turn 0 points up, then clockwise.
 struct Wedge:Shape {
     let turn:Double
@@ -129,6 +305,7 @@ struct Wedge:Shape {
     @Published var player=false
     @Published var sleep=false
     @Published var power=false
-    var open:Bool {general || settings || player || sleep || power}
-    func close(){general=false;settings=false;player=false;sleep=false;power=false}
+    @Published var copy:CopyFile?
+    var open:Bool {copy != nil || general || settings || player || sleep || power}
+    func close(){general=false;settings=false;player=false;sleep=false;power=false;copy=nil}
 }

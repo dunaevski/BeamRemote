@@ -232,12 +232,14 @@ struct Dashboard:View {
                         key("av.remote.fill",tint:true)
                     }.accessibilityLabel("Открыть пульт Beam")
                 }
-                quick("volumedown","minus","Тише")
+                if s.skips {quick("backward","gobackward.10","Назад на 10 секунд")}
+                else {quick("volumedown","minus","Тише")}
                 if s.canPlay || s.target==nil {
                     quick("play",s.playing.map{$0 ? "pause.fill":"play.fill"} ?? "playpause.fill",
                           s.playing==true ? "Пауза":"Воспроизведение")
                 }
-                quick("volumeup","plus","Громче")
+                if s.skips {quick("forward","goforward.10","Вперёд на 10 секунд")}
+                else {quick("volumeup","plus","Громче")}
             }.buttonStyle(.plain)
         }
     }
@@ -272,11 +274,21 @@ struct Dashboard:View {
             .contentShape(Capsule())
     }
     @ViewBuilder func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
-        if s.projectorHost != nil && (cmd=="volumeup" || cmd=="volumedown") {
+        if cmd=="play",let playing=s.playing {
+            Toggle(isOn:playing,intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){EmptyView()}
+                .toggleStyle(PlayToggle{key($0 ? "pause.fill":"play.fill")})
+        } else if s.projectorHost != nil && (cmd=="volumeup" || cmd=="volumedown") {
             Button(intent:XiaomiVolumeIntent(s,cmd=="volumeup")){key(icon)}.accessibilityLabel(label)
         } else {
             Button(intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){key(icon)}.accessibilityLabel(label)
         }
+    }
+}
+// The system flips a toggle under the finger, before the intent has finished.
+private struct PlayToggle<Icon:View>:ToggleStyle {
+    @ViewBuilder let icon:(Bool)->Icon
+    func makeBody(configuration:Configuration)->some View {
+        icon(configuration.isOn).accessibilityLabel(configuration.isOn ? "Пауза":"Продолжить")
     }
 }
 struct RemoteWidget:Widget {
@@ -338,6 +350,7 @@ private struct PlayerPanel:View {
     let context:ActivityViewContext<BeamPlayer>
     private var state:BeamPlayer.ContentState {context.state}
     private var apple:Bool {context.attributes.apple}
+    private var tens:Bool {apple || state.skip==true}
 
     var source:some View {
         Image(systemName:apple ? "appletv.fill":"play.rectangle.fill")
@@ -361,27 +374,30 @@ private struct PlayerPanel:View {
             .font(.subheadline.weight(.semibold))
             .lineLimit(1).truncationMode(.tail).privacySensitive()
     }
+    private func symbol(_ command:String,_ icon:String)->some View {
+        Image(systemName:icon)
+            .font(.system(size:command=="play" ? 29:(apple ? 23:20),weight:.semibold))
+            .frame(maxWidth:56,minHeight:44)
+            .foregroundStyle(command.hasPrefix("volume") ? Color.white.opacity(0.7):Color.white)
+            .contentShape(Rectangle())
+    }
     private func transport(_ command:String,_ icon:String,_ label:String)->some View {
-        Button(intent:PlayerAction(context.attributes,command)) {
-            Image(systemName:icon)
-                .font(.system(size:command=="play" ? 29:(apple ? 23:20),weight:.semibold))
-                .frame(maxWidth:56,minHeight:44)
-                .foregroundStyle(command.hasPrefix("volume") ? Color.white.opacity(0.7):Color.white)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
+        Button(intent:PlayerAction(context.attributes,command)) {symbol(command,icon)}
+            .buttonStyle(.plain).accessibilityLabel(label)
     }
     @ViewBuilder private var controls:some View {
         let seekable = !apple || state.clock?.elapsed != nil
         HStack(spacing:0) {
             transport("volumedown","minus","Тише")
             if seekable {
-                transport("backward",apple ? "gobackward.10":"backward.fill",
-                          apple ? "Назад на 10 секунд":"Перемотать назад")
+                transport("backward",tens ? "gobackward.10":"backward.fill",
+                          tens ? "Назад на 10 секунд":"Перемотать назад")
             }
-            transport("play",state.playing ? "pause.fill":"play.fill",state.playing ? "Пауза":"Продолжить")
+            Toggle(isOn:state.playing,intent:PlayerAction(context.attributes,"play")){EmptyView()}
+                .toggleStyle(PlayToggle{symbol("play",$0 ? "pause.fill":"play.fill")})
             if seekable {
-                transport("forward",apple ? "goforward.10":"forward.fill",
-                          apple ? "Вперёд на 10 секунд":"Перемотать вперёд")
+                transport("forward",tens ? "goforward.10":"forward.fill",
+                          tens ? "Вперёд на 10 секунд":"Перемотать вперёд")
             }
             transport("volumeup","plus","Громче")
         }

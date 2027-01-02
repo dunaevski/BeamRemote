@@ -421,6 +421,10 @@ final class StickADB {
         }
     }
     #if !WIDGET
+    func shift(_ shift:SessionKey.Shift)async throws {
+        let result=try await execute(shift.script,inputTimeout:shift.timeout)
+        guard ProjectorCommand.accepted(result) else{throw BeamError.message("Плеер не принял перемотку. Откройте видео в SmartTube.")}
+    }
     func mediaKey(_ command:String)async throws {
         let code:Int
         switch command {
@@ -430,7 +434,9 @@ final class StickADB {
         case "play":code=85
         default:throw Self.invalid
         }
-        let result=try await execute("input keyevent \(code) && echo BEAM_DONE",inputTimeout:5)
+        // Newer Android delivers the key to the session without starting Java.
+        let quick=command=="play" ? "[ \"$(getprop ro.build.version.sdk)\" -ge 31 ] && [ -z \"$(cmd media_session dispatch play-pause 2>&1)\" ] && echo BEAM_DONE && exit\n":""
+        let result=try await execute(quick+"input keyevent \(code) && echo BEAM_DONE",inputTimeout:5)
         guard ProjectorCommand.accepted(result) else{throw Self.invalid}
     }
     func activeInput()async throws->Int? {
@@ -445,10 +451,10 @@ final class StickADB {
             throw BeamError.message("Проектор ответил, но проверка команды ADB не прошла.")
         }
     }
-    func projector(_ command:ProjectorCommand)async throws {
+    func projector(_ command:ProjectorCommand,playing:Bool?=nil)async throws {
         guard projectorMode else{throw Self.invalid}
         let action:ProjectorCommand = command == .recent && useAppSwitch ? .appSwitch:command
-        let reply=try await execute(action.script(preferProjectivy:preferProjectivy),inputTimeout:command == .hdmi3 ? 9:7)
+        let reply=try await execute(action.script(preferProjectivy:preferProjectivy,playing:playing),inputTimeout:command == .hdmi3 ? 9:7)
         guard ProjectorCommand.accepted(reply) else{
             throw BeamError.message("Проектор отклонил команду ADB")
         }

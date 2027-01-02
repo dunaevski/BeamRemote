@@ -11,39 +11,79 @@ struct RemoteSettings:View {
     var body:some View {
         NavigationStack {
             List {
-                Section("Подключение"){
+                Section {
+                    VStack(spacing:16) {
+                        DeviceHeader(kind:home.d.kind,title:home.d.name,detail:home.room.name+" · "+home.status)
+                        Button{home.connect()}label:{Label("Подключить заново",systemImage:"arrow.clockwise")}.glassButton()
+                    }.frame(maxWidth:.infinity)
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                Section {
                     Button{draft=home.d}label:{
-                        HStack{
-                            SourceIcon(kind:home.d.kind)
-                            VStack(alignment:.leading,spacing:4){
-                                Text("Параметры устройства").font(.headline)
-                                Text(home.d.host.isEmpty ? home.room.name : home.room.name+" · "+home.d.host)
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            }
+                        HStack {
+                            Label("Подключение и адрес",systemImage:"network").labelStyle(.tile(.blue))
                             Spacer()
-                            Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                        }
+                            Text(home.d.host).font(.subheadline).foregroundStyle(.secondary)
+                            Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                    HStack{
-                        Circle().fill(home.ready ? Color.green:Color.orange).frame(width:9,height:9)
-                        Text(home.status).font(.subheadline)
-                        Spacer()
-                        Button{home.connect()}label:{Image(systemName:"arrow.clockwise").frame(width:44,height:44)}
-                            .buttonStyle(.borderless).accessibilityLabel("Подключить заново")
+                    if home.d.projectorADB || home.d.usesADB {
+                        NavigationLink {AndroidTools(device:home.d,tiles:home.tiles)} label:{Label("Управление устройством",systemImage:"cpu").labelStyle(.tile(.gray))}
                     }
                 }
-                if home.d.projectorADB || home.d.usesADB {
-                    NavigationLink {AndroidTools(device:home.d,tiles:home.tiles)} label:{Label("Управление устройством",systemImage:"cpu")}
-                }
-                Section("Персонализация"){
-                    NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3")}
-                    Button{library=true}label:{Label("Приложения и порядок",systemImage:"square.grid.2x2.fill")}
+                Section {
+                    NavigationLink{LayoutEditor(home:home)}label:{Label("Вид пульта",systemImage:"slider.horizontal.3").labelStyle(.tile(.purple))}
+                    Button{library=true}label:{
+                        HStack {
+                            Label("Приложения",systemImage:"square.grid.2x2.fill").labelStyle(.tile(.orange))
+                            Spacer()
+                            Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
             }
-            .navigationTitle(home.d.name)
-            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+            .navigationTitle("Устройство").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.cancellationAction){CloseButton{dismiss()}}}
             .sheet(isPresented:$library){Library(home:home)}
             .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
+        }
+    }
+}
+
+private struct IconPicker:View {
+    // The first one is the main icon and has no name for iOS.
+    private static let icons:[(name:String?,image:String,title:String)]=[(nil,"IconScreen","Экран"),("AppIconRing","IconRing","Кольцо"),("AppIconRemote","IconRemote","Пульт")]
+    @State private var chosen=UIApplication.shared.alternateIconName
+    @State private var busy=false
+    @State private var failed=false
+    var body:some View {
+        Section {
+            HStack(alignment:.top) {
+                ForEach(Self.icons,id:\.image) {icon in
+                    let on=chosen==icon.name
+                    Button {choose(icon.name)} label:{
+                        VStack(spacing:8) {
+                            Image(icon.image).resizable().frame(width:64,height:64)
+                                .clipShape(RoundedRectangle(cornerRadius:14.5,style:.continuous))
+                                .padding(4)
+                                .overlay{RoundedRectangle(cornerRadius:18.5,style:.continuous).strokeBorder(on ? Color.accentColor:.clear,lineWidth:3)}
+                            Text(icon.title).font(.footnote.weight(on ? .semibold:.regular)).foregroundStyle(on ? Color.accentColor:.primary)
+                        }.frame(maxWidth:.infinity).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(busy)
+                    .accessibilityLabel(icon.title).accessibilityAddTraits(on ? .isSelected:[])
+                }
+            }.padding(.vertical,6)
+        } header:{Text("Иконка приложения")} footer:{
+            if failed {Text("iOS не дала сменить иконку. Попробуйте ещё раз.")}
+        }
+    }
+    private func choose(_ name:String?) {
+        guard name != UIApplication.shared.alternateIconName else{return}
+        busy=true;failed=false
+        Task {
+            do {try await UIApplication.shared.setAlternateIconName(name);Haptics.play(.choose)}
+            catch {failed=true}
+            chosen=UIApplication.shared.alternateIconName
+            busy=false
         }
     }
 }
@@ -59,30 +99,37 @@ struct SettingsScreen:View {
     @State private var removeRoom:UUID?
     @State private var confirmRemove=false
     @AppStorage(Haptics.setting) private var haptics=true
+    @AppStorage(CoverColors.setting) private var coverGlow=true
     var body:some View {
         NavigationStack {
             List {
                 Section("Дом"){
                     NavigationLink{roomList}label:{
-                        Label("Комнаты и устройства",systemImage:"house.fill")
+                        Label("Комнаты и устройства",systemImage:"house.fill").labelStyle(.tile(.blue))
                     }
-                    NavigationLink{BackupScreen(home:home)}label:{Label("Резервная копия",systemImage:"externaldrive.fill")}
+                    NavigationLink{BackupScreen(home:home)}label:{Label("Перенос и резервная копия",systemImage:"icloud.fill").labelStyle(.tile(.cyan))}
                 }
                 if Haptics.supported {
                     Section {
-                        Toggle("Виброотклик",isOn:$haptics).onChange(of:haptics){_,on in if on {Haptics.play(.key)}}
+                        Toggle(isOn:$haptics){Label("Виброотклик",systemImage:"iphone.radiowaves.left.and.right").labelStyle(.tile(.pink))}.onChange(of:haptics){_,on in if on {Haptics.play(.key)}}
                     } header:{Text("Пульт")} footer:{
                         Text("iPhone отвечает вибрацией на нажатия, удержания и свайпы. Нужна системная настройка «Звуки, тактильные сигналы».")
                     }
                 }
                 Section {
-                    Toggle("Автозапуск мини-плеера",isOn:Binding(get:{home.automaticPlayer},set:{home.setAutomaticPlayer($0)}))
+                    Toggle(isOn:Binding(get:{home.automaticPlayer},set:{home.setAutomaticPlayer($0)})){Label("Автозапуск мини-плеера",systemImage:"play.fill").labelStyle(.tile(.green))}
                     if home.automaticPlayer && !ActivityAuthorizationInfo().areActivitiesEnabled {
                         Text("Разрешите Live Activities в настройках \(Haptics.device) для Beam.").font(.footnote)
                     }
                 } header:{Text("Воспроизведение")} footer:{
                     Text("Когда Beam открыт и видео играет, название и кнопки управления появляются на экране блокировки и в Dynamic Island. Крестик скрывает мини-плеер до следующего видео.")
                 }
+                Section {
+                    Toggle(isOn:$coverGlow){Label("Фон в цветах видео",systemImage:"paintpalette.fill").labelStyle(.tile(.purple))}
+                } header:{Text("Оформление")} footer:{
+                    Text("Пока идёт видео или музыка, фон пульта окрашивается в цвета обложки или значка приложения.")
+                }
+                if UIApplication.shared.supportsAlternateIcons {IconPicker()}
                 Section("О приложении"){
                     LabeledContent("Версия",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")
                     LabeledContent("Сборка",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")
@@ -90,7 +137,7 @@ struct SettingsScreen:View {
                 }
             }
             .navigationTitle("Общие настройки")
-            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Готово"){dismiss()}}}
+            .toolbar{ToolbarItem(placement:.cancellationAction){CloseButton{dismiss()}}}
             .sheet(item:$draft){value in DeviceEditor(home:home,value:value)}
             .sheet(isPresented:$newRoom){
                 NavigationStack{
@@ -99,9 +146,10 @@ struct SettingsScreen:View {
                         if rename==nil {
                             Picker("Первое устройство",selection:$firstKind){ForEach(Kind.allCases.filter{$0 != .console}){k in Text(k.title).tag(k)}}
                         }
-                    }.navigationTitle("Комната")
+                    }.navigationTitle(rename==nil ? "Новая комната":"Комната").navigationBarTitleDisplayMode(.inline)
                     .toolbar{
-                        Button("Сохранить"){
+                        ToolbarItem(placement:.cancellationAction){CloseButton{newRoom=false}}
+                        ToolbarItem(placement:.confirmationAction){SaveButton{
                             if let id=rename,let i=home.house.rooms.firstIndex(where:{$0.id==id}) {
                                 home.house.rooms[i].name=roomName;home.snapshot(home.ready)
                             } else {
@@ -110,7 +158,7 @@ struct SettingsScreen:View {
                                 home.select(d.id)
                             }
                             newRoom=false
-                        }.disabled(roomName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        }.disabled(roomName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
                     }
                 }.presentationDetents([.medium])
             }
@@ -124,42 +172,55 @@ struct SettingsScreen:View {
             }
         }
     }
+    private func about(_ item:Device)->String {
+        let input=item.receiver != nil && item.input>0 ? "HDMI "+String(item.input):""
+        if item.name==item.kind.title {return input.isEmpty ? (item.host.isEmpty ? "Без адреса":item.host):input}
+        return input.isEmpty ? item.kind.title:item.kind.title+" · "+input
+    }
     private var roomList:some View {
         List {
                 ForEach(home.house.rooms){r in
                     Section {
                         ForEach(r.devices){item in
+                            HStack(spacing:8) {
                             Button {
                                 if item.kind == .console {draft=item}
                                 else {home.select(item.id);dismiss()}
                             }label:{
-                                HStack{
-                                    Label(item.name,systemImage:item.kind.symbol).foregroundStyle(Color.primary)
+                                HStack(spacing:12) {
+                                    Label {
+                                        VStack(alignment:.leading,spacing:2) {
+                                            Text(item.name)
+                                            Text(about(item)).font(.footnote).foregroundStyle(.secondary)
+                                        }
+                                    } icon:{Image(systemName:item.kind.symbol)}.labelStyle(.tile(item.kind.color))
                                     Spacer()
-                                    if item.kind == .console {Image(systemName:"chevron.right")}
-                                    else if item.id==home.d.id {Image(systemName:"checkmark")}
+                                    if item.id==home.d.id {Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(Color.accentColor).accessibilityLabel("Выбрано")}
                                 }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            Button{draft=item}label:{Image(systemName:"info.circle").font(.title3).foregroundStyle(Color.accentColor).frame(width:36,height:36)}
+                                .buttonStyle(.borderless).accessibilityLabel("Параметры, "+item.name)
                             }
                         }
                         if r.id==home.room.id {
-                            Menu("Добавить устройство"){
-                                ForEach(Kind.allCases){ k in Button(k.title){draft=Device(k)} }
-                            }
+                            Menu {
+                                ForEach(Kind.allCases){k in Button(k.title,systemImage:k.symbol){draft=Device(k)}}
+                            } label:{Label("Добавить устройство",systemImage:"plus")}
                         }
                     } header:{
                         HStack{
                             Text(r.name); Spacer()
                             Menu {
-                                Button("Переименовать"){roomName=r.name;rename=r.id;newRoom=true}
+                                Button("Переименовать",systemImage:"pencil"){roomName=r.name;rename=r.id;newRoom=true}
                                 if home.house.rooms.count>1 {
-                                    Button("Удалить комнату",role:.destructive){removeRoom=r.id;confirmRemove=true}
+                                    Button("Удалить комнату",systemImage:"trash",role:.destructive){removeRoom=r.id;confirmRemove=true}
                                 }
-                            }label:{Image(systemName:"ellipsis.circle").frame(width:44,height:44)}
+                            }label:{Image(systemName:"ellipsis").frame(width:44,height:36).contentShape(Rectangle())}.accessibilityLabel("Действия с комнатой")
                         }
                     }
                 }
-                Button{roomName="";rename=nil;newRoom=true}label:{Label("Добавить комнату",systemImage:"plus.circle.fill")}
         }.navigationTitle("Комнаты и устройства").navigationBarTitleDisplayMode(.inline)
+        .toolbar{ToolbarItem(placement:.primaryAction){Button{roomName="";rename=nil;newRoom=true}label:{Label("Добавить комнату",systemImage:"plus")}}}
     }
 }
 
@@ -217,7 +278,7 @@ struct DeviceEditor:View {
             } else {
                 Button("Сменить Apple TV"){choosingApple=true}
             }
-        } header:{Label("Сопряжение",systemImage:"appletv")} footer:{
+        } header:{Text("Сопряжение")} footer:{
             if home.applePairing {Text("Введите четыре цифры с экрана Apple TV.")}
             else if choosingApple || !home.ready {Text("Выберите приставку в той же сети Wi-Fi. Код появится на телевизоре.")}
             else {Text("Beam подключается к этой приставке автоматически.")}
@@ -232,7 +293,7 @@ struct DeviceEditor:View {
                 }
                 if pairing {pinEntry}
             } else {Text("Укажите IP стика и сохраните его перед сопряжением.")}
-        } header:{Label("Сопряжение пульта",systemImage:"appletvremote.gen4")} footer:{
+        } header:{Text("Сопряжение пульта")} footer:{
             Text("Для кнопок и тачпада нужен шестизначный код с экрана стика.")
         }
     }
@@ -240,12 +301,12 @@ struct DeviceEditor:View {
         Section {
             Button{originalHost=home.d.host;projector=value}label:{
                 HStack{
-                    Label("ADB проектора",systemImage:"network")
+                    Label("ADB проектора",systemImage:"network").labelStyle(.tile(.blue))
                     Spacer()
-                    Text(value.projectorADB ? "Настроено":"Подключить").font(.subheadline)
-                    Image(systemName:"chevron.right").font(.caption)
-                }
-            }
+                    Text(value.projectorADB ? "Настроено":"Подключить").font(.subheadline).foregroundStyle(.secondary)
+                    Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
         } header:{Text("Команды проектора")} footer:{
             Text("ADB нужен для прямого переключения HDMI 3 и удержания кнопок «Домой» и «Меню».")
         }
@@ -261,19 +322,20 @@ struct DeviceEditor:View {
         NavigationStack{
             Form{
                 Section {
-                    TextField("Название",text:$value.name)
+                    DeviceHeader(kind:value.kind,title:value.name.isEmpty ? value.kind.title:value.name,detail:"Комната «"+room.name+"»")
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                Section {
+                    LabeledContent("Название"){TextField("Название",text:$value.name).multilineTextAlignment(.trailing)}
                     if value.kind != .apple && value.kind != .console {
-                        TextField("Локальный IPv4",text:$value.host).keyboardType(.numbersAndPunctuation)
+                        LabeledContent("IP-адрес"){TextField("192.168.1.10",text:$value.host).keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)}
                             .onChange(of:value.host){_,ip in if home.nearby[value.service] != ip {value.service=""}}
                         ForEach(nearbyChoices,id:\.self){key in
-                            Button((key.split(separator:"|").last.map(String.init) ?? key)+" · "+(home.nearby[key] ?? "")){
-                                value.host=home.nearby[key] ?? "";value.service=key
+                            Button {value.host=home.nearby[key] ?? "";value.service=key} label:{
+                                Label((key.split(separator:"|").last.map(String.init) ?? key)+" · "+(home.nearby[key] ?? ""),systemImage:"wifi")
                             }
                         }
                     }
-                } header:{Label("Устройство",systemImage:value.kind.symbol)} footer:{
-                    Text("Комната «"+room.name+"». Название отображается в пульте и виджетах.")
-                }
+                } footer:{Text("Название видно в пульте и виджетах.")}
                 if active && value.kind == .projector {projectorConnection}
                 if active && value.kind == .apple {appleConnection}
                 if value.kind == .stick {
@@ -296,7 +358,7 @@ struct DeviceEditor:View {
                                 if !home.adbStatus.isEmpty {Text(home.adbStatus).font(.footnote).foregroundStyle(.secondary)}
                             }
                         }
-                    } header:{Label("Приложения и иконки",systemImage:"square.grid.2x2")} footer:{
+                    } header:{Text("Приложения и иконки")} footer:{
                         Text("Включите сетевую отладку на стике и подтвердите доступ. Через ADB Beam автоматически загружает названия и иконки с помощью временной утилиты BeamCatalog без установки APK.")
                     }.onAppear{if port.isEmpty,let n=value.adbPort {port=String(n)}}
                 }
@@ -317,13 +379,13 @@ struct DeviceEditor:View {
                         if value.receiver != nil {
                             Picker("HDMI",selection:$value.input){ForEach(1...3,id:\.self){n in Text("HDMI \(n)").tag(n)}}
                         }
-                    } header:{Label("Вход проектора",systemImage:"cable.connector")} footer:{
+                    } header:{Text("Вход проектора")} footer:{
                         Text("При выборе устройства Beam переключит проектор на указанный HDMI.")
                     }.onChange(of:value.receiver){_,id in value.input=id==nil ? 0:max(1,value.input)}
                 }
-                if !error.isEmpty {Text(error).foregroundStyle(.red)}
-                if exists {Button("Удалить устройство",role:.destructive){deleting=true}}
+                if exists {Section{Button("Удалить устройство",role:.destructive){deleting=true}.frame(maxWidth:.infinity)}}
             }
+            .alert(error,isPresented:Binding(get:{!error.isEmpty},set:{if !$0 {error=""}})){Button("OK"){}}
             .confirmationDialog("Удалить устройство?",isPresented:$deleting,titleVisibility:.visible){
                 Button("Удалить",role:.destructive){
                     var h=home.house
@@ -338,10 +400,10 @@ struct DeviceEditor:View {
             }
             .sheet(item:$projector,onDismiss:syncProjector){p in ProjectorSetup(home:home,device:p)}
             .onChange(of:home.ready){_,ready in if ready {pairing=false;pin=""}}
-            .navigationTitle(value.kind.title).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(exists ? "Параметры":"Новое устройство").navigationBarTitleDisplayMode(.inline)
             .toolbar{
-                ToolbarItem(placement:.cancellationAction){Button("Отмена"){dismiss()}}
-                ToolbarItem(placement:.confirmationAction){Button("Сохранить"){save()}}
+                ToolbarItem(placement:.cancellationAction){CloseButton{dismiss()}}
+                ToolbarItem(placement:.confirmationAction){SaveButton{save()}}
             }
         }
     }
@@ -397,100 +459,184 @@ struct LayoutEditor:View {
     @ObservedObject var home:Home
     var body:some View {
         List {
-            Section(home.d.name){
-                ForEach(home.d.sections.filter{$0 != "Входы"},id:\.self){s in
+            Section {
+                ForEach(home.d.sections.filter{$0 != "Входы" && $0 != "Громкость"},id:\.self){s in
                     Toggle(s,isOn:Binding(get:{!home.d.disabled.contains(s)},set:{show in
                         home.edit{d in if show{d.disabled.remove(s)}else{d.disabled.insert(s)}}
                     }))
-                }.onMove{a,b in home.edit{$0.sections.removeAll{$0=="Входы"};$0.sections.move(fromOffsets:a,toOffset:b)}}
-            }
+                }.onMove{a,b in home.edit{$0.sections.removeAll{$0=="Входы" || $0=="Громкость"};$0.sections.move(fromOffsets:a,toOffset:b)}}
+            } header:{Text("Разделы")} footer:{Text("«Изменить» позволяет перетащить строки.")}
             Section("Кнопки"){
                 ForEach(home.d.buttons){button in
-                    Toggle(button.title,isOn:Binding(get:{!home.d.disabled.contains(button.id)},set:{show in
+                    Toggle(isOn:Binding(get:{!home.d.disabled.contains(button.id)},set:{show in
                         home.edit{d in if show{d.disabled.remove(button.id)}else{d.disabled.insert(button.id)}}
-                    }))
+                    })){Label(button.title,systemImage:button.symbol).labelStyle(.tile(.gray))}
                 }.onMove{a,b in
                     var items=home.d.buttons
                     items.move(fromOffsets:a,toOffset:b)
                     home.edit{$0.buttonOrder=items.map(\.id)}
                 }
             }
-        }.toolbar{EditButton()}.navigationTitle("Вид пульта").onDisappear{home.snapshot(home.ready)}
+        }.toolbar{EditButton()}.navigationTitle("Вид пульта").navigationBarTitleDisplayMode(.inline).onDisappear{home.snapshot(home.ready)}
     }
 }
 
+extension UTType {static let beamCopy=UTType(exportedAs:"local.beam.backup")}
 struct Archive:FileDocument {
-    static var readableContentTypes:[UTType]{[.data]}
+    static var readableContentTypes:[UTType]{[.beamCopy]}
     var data:Data
     init(_ data:Data){self.data=data}
     init(configuration:ReadConfiguration)throws{data=configuration.file.regularFileContents ?? Data()}
     func fileWrapper(configuration:WriteConfiguration)throws->FileWrapper {FileWrapper(regularFileWithContents:data)}
 }
+// A file picked in Beam, tapped in Files or received over AirDrop.
+struct CopyFile:Identifiable {
+    let id=UUID()
+    let data:Data
+    init(_ url:URL)throws {
+        let scoped=url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped {url.stopAccessingSecurityScopedResource()}
+            // iOS leaves its own copy of a received file here.
+            if url.deletingLastPathComponent().lastPathComponent=="Inbox" {try? FileManager.default.removeItem(at:url)}
+        }
+        guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)<16_000_000 else{throw BeamError.message("Это не копия Beam")}
+        // Waits until iCloud Drive has downloaded the file.
+        var result:Swift.Result<Data,Error>?,failure:NSError?
+        NSFileCoordinator().coordinate(readingItemAt:url,options:[],error:&failure){ready in result=Swift.Result{try Data(contentsOf:ready)}}
+        if let failure {throw failure}
+        guard let bytes=try result?.get() else{throw BeamError.message("Не удалось прочитать файл.")}
+        data=bytes
+    }
+}
+private struct ShareFile:UIViewControllerRepresentable {
+    let url:URL
+    func makeUIViewController(context:Context)->UIActivityViewController {UIActivityViewController(activityItems:[url],applicationActivities:nil)}
+    func updateUIViewController(_ view:UIActivityViewController,context:Context){}
+}
+private struct PasswordField:View {
+    let title:String
+    @Binding var text:String
+    @State private var visible=false
+    var body:some View {
+        HStack {
+            Group {
+                if visible {TextField(title,text:$text)} else {SecureField(title,text:$text)}
+            }.textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button{visible.toggle()}label:{Image(systemName:visible ? "eye.slash":"eye").foregroundStyle(.secondary)}
+                .buttonStyle(.plain).accessibilityLabel(visible ? "Скрыть пароль":"Показать пароль")
+        }
+    }
+}
 struct BackupScreen:View {
+    private struct Shared:Identifiable {let id=UUID();let url:URL}
     @ObservedObject var home:Home
-    @State private var password=""
     @State private var document:Archive?
     @State private var exporting=false
     @State private var importing=false
     @State private var message=""
-    @State private var legacy=false
-    @State private var legacyIdentity:TVIdentity?
-    @State private var importLegacy=false
-    @State private var pending:Backup?
-    @State private var confirm=false
+    @State private var shared:Shared?
+    @State private var copy:CopyFile?
+    private var name:String {"Beam "+Date().formatted(.iso8601.year().month().day())}
+    private func make(_ done:(Data)throws->Void){
+        do {try done(try Backup(home.house).file())} catch {message=error.localizedDescription}
+    }
     var body:some View {
         Form{
             Section {
-                SecureField("Пароль от 10 символов",text:$password)
-                Button("Создать копию"){
-                    do {document=Archive(try Backup(home.house).seal(password));exporting=true}
-                    catch {message=error.localizedDescription}
-                }.disabled(password.count<10)
-                Button("Восстановить из файла"){importing=true}.disabled(password.count<10)
-            }footer:{Text("Сохраните файл в «Файлы» до удаления Beam. Он содержит адреса, настройки и ключи подключений. При утере пароля восстановить его нельзя.")}
+                Button{make{document=Archive($0);exporting=true}}label:{Label("Сохранить в iCloud или Файлы",systemImage:"icloud.and.arrow.up.fill").labelStyle(.tile(.cyan))}
+                Button{
+                    make {data in
+                        let url=FileManager.default.temporaryDirectory.appendingPathComponent(name+".beam")
+                        try data.write(to:url,options:[.atomic,.completeFileProtection])
+                        shared=Shared(url:url)
+                    }
+                }label:{Label("Отправить по AirDrop",systemImage:"square.and.arrow.up").labelStyle(.tile(.blue))}
+            } header:{Text("Сохранить")} footer:{
+                Text("Комнаты, порядок приложений, настройки и подключения. Второе устройство заработает без повторного сопряжения. Файл даёт доступ к вашим телевизорам, не передавайте его другим.")
+            }
             Section {
-                Button("Импортировать client.p12 из Beam 1.1"){legacy=true}
-                    .fileImporter(isPresented:$legacy,allowedContentTypes:[.data]){ result in
-                        do {
-                            let url=try result.get()
-                            let scoped=url.startAccessingSecurityScopedResource()
-                            defer{if scoped{url.stopAccessingSecurityScopedResource()}}
-                            guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)<100_000 else{throw TVIdentity.failure}
-                            legacyIdentity=try TVIdentity.legacy(Data(contentsOf:url))
-                            importLegacy=true
-                        } catch {message="Выберите исходный client.p12 из вашей сборки Beam 1.1"}
+                Button{importing=true}label:{Label("Открыть копию",systemImage:"folder.fill").labelStyle(.tile(.green))}
+            } header:{Text("Забрать на это устройство")} footer:{
+                Text("Выберите файл Beam в iCloud Drive или «Файлах». Туда он попадает с другого устройства с тем же Apple ID.")
+            }
+        }.navigationTitle("Перенос и копия").navigationBarTitleDisplayMode(.inline)
+        .alert(message,isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message=""}})){Button("OK"){}}
+        .fileExporter(isPresented:$exporting,document:document,contentType:.beamCopy,defaultFilename:name){result in
+            document=nil
+            switch result {
+            case .success:message="Копия сохранена"
+            case .failure(let error):message=error.localizedDescription
+            }
+        }
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.beamCopy,.data]){result in
+            do {copy=try CopyFile(result.get())} catch {message="Не удалось прочитать файл."}
+        }
+        .sheet(item:$shared,onDismiss:{
+            let folder=FileManager.default.temporaryDirectory
+            for file in (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? [] where file.pathExtension=="beam" {try? FileManager.default.removeItem(at:file)}
+        }){ShareFile(url:$0.url).presentationDetents([.medium,.large])}
+        .sheet(item:$copy){RestoreScreen(home:home,file:$0)}
+    }
+}
+struct RestoreScreen:View {
+    @ObservedObject var home:Home
+    let file:CopyFile
+    @Environment(\.dismiss) private var dismiss
+    @State private var password=""
+    @State private var backup:Backup?
+    @State private var busy=false
+    @State private var message=""
+    @State private var confirm=false
+    private func open(){
+        busy=true;message=""
+        let data=file.data,password=password
+        Task {
+            defer {busy=false}
+            do {backup=try await Task.detached{try Backup.open(data,password)}.value;self.password=""}
+            catch {message="Не удалось открыть копию. Проверьте пароль."}
+        }
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                if let backup {
+                    ForEach(backup.house.rooms){room in
+                        Section(room.name){ForEach(room.devices){Label($0.name,systemImage:$0.kind.symbol).labelStyle(.tile($0.kind.color))}}
                     }
-                    .confirmationDialog("Заменить ключ стика прежним ключом?",isPresented:$importLegacy,titleVisibility:.visible){
-                        Button("Заменить ключ",role:.destructive){
-                            guard let id=legacyIdentity else{return}
-                            do {
-                                _=try id.install()
-                                try Vault.write(JSONEncoder().encode(id),"identity")
-                                message="Ключ стика восстановлен";home.connect()
-                            } catch {message=error.localizedDescription}
-                            legacyIdentity=nil
+                    Section {
+                        if let date=backup.created {LabeledContent("Создана",value:date.formatted(date:.abbreviated,time:.shortened))}
+                        LabeledContent("Подключения",value:backup.hasKeys ? "Есть":"Нет")
+                    } footer:{
+                        Text(backup.hasKeys ? "Повторное сопряжение не понадобится, если телевизор его не отозвал.":"После переноса подключите телевизоры в параметрах каждого устройства.")
+                    }
+                } else if Backup.isSealed(file.data) {
+                    Section {
+                        PasswordField(title:"Пароль копии",text:$password)
+                        Button("Открыть",action:open).disabled(busy || password.count<10)
+                    } footer:{Text("Это старая копия, она зашифрована паролем, который вы придумали при сохранении.")}
+                }
+                if busy {ProgressView()}
+            }.navigationTitle("Копия Beam").navigationBarTitleDisplayMode(.inline)
+            .alert(message,isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message=""}})){
+                Button("OK"){if backup==nil,!Backup.isSealed(file.data) {dismiss()}}
+            }
+            .safeAreaInset(edge:.bottom) {
+                if let backup {
+                    Button{confirm=true}label:{Text("Перенести на этот "+Haptics.device).fontWeight(.semibold).frame(maxWidth:.infinity,minHeight:36)}
+                        .glassButton(prominent:true).padding(.horizontal,20).padding(.bottom,14)
+                        .confirmationDialog("Заменить комнаты и настройки на этом \(Haptics.device)?",isPresented:$confirm,titleVisibility:.visible){
+                            Button("Заменить",role:.destructive){
+                                do {try home.adopt(backup);Haptics.play(.success);Panels.shared.close();dismiss()}
+                                catch {message=error.localizedDescription}
+                            }
                         }
-                    }
-            } footer:{Text("Только для перехода с версии 1.1. Используйте свой файл из папки прежней сборки. Не отправляйте его другим людям.")}
-            Text(message)
-        }.navigationTitle("Резервная копия")
-        .fileExporter(isPresented:$exporting,document:document,contentType:.data,defaultFilename:"Beam.beam"){result in
-            do {_=try result.get();message="Копия сохранена";password=""}catch{message=error.localizedDescription}
-        }
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.data]){ result in
-            do{
-                let url=try result.get()
-                let scoped=url.startAccessingSecurityScopedResource()
-                defer{if scoped{url.stopAccessingSecurityScopedResource()}}
-                guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)<16_000_000 else{throw TVIdentity.failure}
-                pending=try Backup.open(Data(contentsOf:url),password);confirm=true
-            } catch {message="Не удалось открыть копию. Проверьте пароль и файл."}
-        }
-        .confirmationDialog("Заменить текущие комнаты и сопряжения?",isPresented:$confirm,titleVisibility:.visible){
-            Button("Восстановить",role:.destructive){
-                guard let b=pending else{return}
-                do {home.disconnect();try b.restore();home.house=b.house;home.connect();password="";pending=nil;message="Восстановлено"}
-                catch{message=error.localizedDescription;home.connect()}
+                }
+            }
+            .toolbar{ToolbarItem(placement:.cancellationAction){CloseButton{dismiss()}}}
+            .onAppear {
+                guard backup==nil,!Backup.isSealed(file.data) else{return}
+                do {backup=try Backup.open(file.data)} catch {message="Это не копия Beam или файл повреждён."}
             }
         }
     }
@@ -579,27 +725,29 @@ struct ProjectorSetup:View {
                 } header:{Text("HDMI 3")} footer:{
                     Text("Если команда принята, но вход не сменился, выберите другой способ и подключитесь снова.")
                 }
-                Section {
-                    Button{connect()}label:{
-                        HStack{
-                            if client != nil {ProgressView()}
-                            Text(saved?.projectorADB==true ? "Сохранить":"Подключить")
-                        }
-                    }.disabled(configured==nil || client != nil)
-                    if configured==nil {Text("Проверьте локальный IPv4 и порт.").foregroundStyle(.red)}
-                    if !message.isEmpty {
-                        Text(message).font(.subheadline).foregroundStyle(client==nil ? Color.red:Color.primary)
-                    }
-                    if client != nil {Button("Отменить подключение"){reset()}}
-                }
                 if saved?.projectorADB==true {
                     Button("Отключить ADB в Beam",role:.destructive){
                         reset()
                         home.house.edit(device.id){$0.adbPort=nil}
                         if home.d.id==device.id {home.connect()}
                         dismiss()
-                    }
+                    }.frame(maxWidth:.infinity)
                 }
+            }
+            .safeAreaInset(edge:.bottom) {
+                VStack(spacing:10) {
+                    let note=configured==nil ? "Проверьте IP и порт.":message
+                    if !note.isEmpty {
+                        Text(note).font(.footnote).foregroundStyle(client==nil ? Color.red:Color.primary).multilineTextAlignment(.center)
+                            .padding(.horizontal,16).padding(.vertical,10).beamGlass()
+                    }
+                    Button{if client==nil {connect()} else {reset()}}label:{
+                        HStack(spacing:10) {
+                            if client != nil {ProgressView()}
+                            Text(client != nil ? "Отменить":saved?.projectorADB==true ? "Сохранить":"Подключить").fontWeight(.semibold)
+                        }.frame(maxWidth:.infinity,minHeight:36)
+                    }.glassButton(prominent:client==nil).disabled(configured==nil)
+                }.padding(.horizontal,20).padding(.bottom,14)
             }
             .onChange(of:host){_,_ in reset()}
             .onChange(of:port){_,_ in reset()}
@@ -607,7 +755,7 @@ struct ProjectorSetup:View {
             .onChange(of:launcher){_,_ in reset()}
             .onDisappear{reset()}
             .navigationTitle("ADB проектора").navigationBarTitleDisplayMode(.inline)
-            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Закрыть"){dismiss()}}}
+            .toolbar{ToolbarItem(placement:.cancellationAction){CloseButton{dismiss()}}}
         }
     }
 }
@@ -651,6 +799,21 @@ private struct AndroidTools:View {
             return "Файл сохранён в Download/"+name
         }
     }
+    // The report has the form "name  value"; storage puts three numbers on the second line.
+    private func metric(_ line:String)->some View {
+        let disk=line.hasPrefix("Хранилище"),parts=line.components(separatedBy:disk ? "\n":"  ")
+        let sizes=disk ? (parts.last ?? "").split(separator:" ").map(String.init):[]
+        let name=disk ? "Хранилище":parts.first ?? line
+        let value=sizes.count==3 ? "свободно "+sizes[2]+" из "+sizes[0]:parts.dropFirst().joined(separator:" ")
+        let look:(String,Color)=switch name {
+        case "Процессор":("cpu",.blue)
+        case "ОЗУ":("memorychip",.purple)
+        case "После запуска":("clock.fill",.green)
+        case "Термодатчик":("thermometer.medium",.orange)
+        default:("internaldrive.fill",.gray)
+        }
+        return LabeledContent {Text(value).monospacedDigit()} label:{Label(name,systemImage:look.0).labelStyle(.tile(look.1))}
+    }
     private func manage(_ tile:Tile,_ command:String){
         run {client in
             try await client.manage(tile.id,action:command)
@@ -662,15 +825,19 @@ private struct AndroidTools:View {
     var body:some View {
         List {
             Section("Состояние") {
-                ForEach(metrics,id:\.self){Text($0).monospacedDigit()}
-                Button("Обновить показатели"){reload()}
+                ForEach(metrics,id:\.self){metric($0)}
+                if metrics.isEmpty {
+                    if busy {BeamSkeleton().frame(height:16).padding(.vertical,8)} else {Text("Нет данных").foregroundStyle(.secondary)}
+                }
             }
             Section("Передача") {
-                Button("Отправить файл в Download"){picker=true}
-                TextField("https://…",text:$link).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Открыть ссылку на ТВ"){
-                    if let url=URL(string:link) {run {client in try await client.openVideo(url);return "Ссылка отправлена"}}
-                }.disabled(URL(string:link).flatMap(RemoteTools.webLink)==nil)
+                Button{picker=true}label:{Label("Отправить файл в Download",systemImage:"doc.fill").labelStyle(.tile(.blue))}
+                HStack {
+                    TextField("Ссылка https://…",text:$link).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if let url=URL(string:link),RemoteTools.webLink(url) != nil {
+                        Button("Открыть"){run {client in try await client.openVideo(url);return "Ссылка отправлена"}}.buttonStyle(.borderless)
+                    }
+                }
                 if device.projectorADB {
                     Text("Для меню «Поделиться» создайте в «Командах» команду «Открыть видео на проекторе». Передайте ей входной URL и включите показ в меню «Поделиться».").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -678,10 +845,17 @@ private struct AndroidTools:View {
             Section("Приложения") {
                 ForEach(tiles.filter{RemoteTools.package($0.id) && !removed.contains($0.id)}){tile in
                     Menu {
-                        Button("Хранилище и кеш на ТВ"){manage(tile,"details")}
-                        Button("Остановить",role:.destructive){selected=tile;action="stop";confirm=true}
-                        Button("Удалить",role:.destructive){selected=tile;action="remove";confirm=true}
-                    } label:{HStack{Text(tile.name);Spacer();Image(systemName:"ellipsis.circle")}}
+                        Button("Хранилище и кеш на ТВ",systemImage:"internaldrive"){manage(tile,"details")}
+                        Button("Остановить",systemImage:"stop.circle",role:.destructive){selected=tile;action="stop";confirm=true}
+                        Button("Удалить",systemImage:"trash",role:.destructive){selected=tile;action="remove";confirm=true}
+                    } label:{
+                        HStack(spacing:14) {
+                            AppArt(device:device,tile:tile,width:36)
+                            Text(tile.name).foregroundStyle(Color.primary).lineLimit(1)
+                            Spacer()
+                            Image(systemName:"ellipsis").foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }
                 }
             }
         }.disabled(busy)
@@ -691,10 +865,11 @@ private struct AndroidTools:View {
                     if busy {
                         if let progress {ProgressView(value:progress)} else {ProgressView()}
                     } else {Text(message).font(.footnote)}
-                }.padding().frame(maxWidth:.infinity).background(.regularMaterial)
+                }.padding(.horizontal,20).padding(.vertical,12).beamGlass().padding(.horizontal,20).padding(.bottom,8)
             }
         }
         .navigationTitle(device.name).navigationBarTitleDisplayMode(.inline)
+        .toolbar{ToolbarItem(placement:.primaryAction){Button{reload()}label:{Label("Обновить показатели",systemImage:"arrow.clockwise")}.disabled(busy)}}
         .task {reload()}
         .fileImporter(isPresented:$picker,allowedContentTypes:[.data]){result in
             do {transfer(try result.get())} catch {message=error.localizedDescription}

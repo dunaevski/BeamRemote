@@ -173,6 +173,38 @@ enum GroupPermission {
     }
 }
 
+// Turns changes of the phone's own volume into key presses.
+struct VolumeSteps {
+    // Away from both ends, so that either key still changes something.
+    let rest:Float
+    private var last:Float
+    init(_ level:Float) {rest=min(0.9375,max(0.0625,level));last=rest}
+    // Returns true for the upper key. Ignores the return to the resting level and jumps
+    // made by headphones or a slider: one press is a sixteenth.
+    mutating func change(_ value:Float)->Bool? {
+        let before=last
+        last=value
+        guard abs(value-rest)>0.01,abs(value-before)>0.001,abs(value-before)<0.2 else{return nil}
+        return value>before
+    }
+}
+
+// A phone held above the face also points down, so it has to lie still first.
+struct FacePosture {
+    private(set) var down=false
+    private var still=0
+    private var last:(Double,Double,Double)?
+    // Gravity along z is +1 when the screen faces the table. Samples arrive every 0.3 s.
+    mutating func add(_ x:Double,_ y:Double,_ z:Double) {
+        let moved=last.map{max(abs($0.0-x),abs($0.1-y),abs($0.2-z))} ?? 1
+        last=(x,y,z)
+        still=moved<0.02 ? still+1:0
+        down=down ? z>0.6:z>0.85 && still>=2
+    }
+    // Without a covered proximity sensor, as on iPad, wait about five seconds.
+    func resting(near:Bool)->Bool {down && (near || still>=17)}
+}
+
 struct Snapshot:Codable {
     var id:UUID
     var name:String
@@ -195,6 +227,9 @@ struct Snapshot:Codable {
         return row
     }
     var playing:Bool?
+    // The player accepts ten-second steps.
+    var skip:Bool?
+    var skips:Bool {media != nil && skip==true}
     static let empty=Snapshot(id:UUID(),name:"Beam",device:"Пульт Beam",status:"",shortcuts:[],sources:[],canPlay:false)
     static func localHost(_ value:String?)->String? {
         guard let host=value?.trimmingCharacters(in:.whitespacesAndNewlines) else{return nil}

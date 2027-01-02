@@ -1,4 +1,5 @@
 import ActivityKit
+import ImageIO
 import SwiftUI
 import WidgetKit
 import AppIntents
@@ -30,9 +31,35 @@ struct XiaomiVolumeIntent:AppIntent {
         if !target.isEmpty {
             guard Snapshot.rooms.contains(where:{$0.id.uuidString==room && $0.target?.uuidString==target && $0.projectorHost==address}) else{return .result()}
         }
+        let now=Date()
         ProjectorVolume.post(address,louder ? "volumeup":"volumedown")
-        UserDefaults.standard.set(Date(),forKey:Self.tapped)
+        UserDefaults.standard.set(now,forKey:Self.tapped)
+        if var row=Snapshot.rooms.first(where:{$0.projectorHost==address}) {
+            row.takeVolume(Self.mark)
+            if let next=row.volumeStep(louder) {Self.mark=VolumeMark(host:address,volume:next,stamp:now)}
+        }
+        Self.confirm(address,now)
         return .result()
+    }
+    static var mark:VolumeMark? {
+        get {UserDefaults.standard.data(forKey:"volumeMark").flatMap{try? JSONDecoder().decode(VolumeMark.self,from:$0)}}
+        set {UserDefaults.standard.set(try? JSONEncoder().encode(newValue),forKey:"volumeMark")}
+    }
+    // After the last tap the projector tells the real level. iOS may skip a redraw that
+    // arrives while the previous one is still animating, so draw once more when it is quiet.
+    private static func confirm(_ address:String,_ tap:Date){
+        let finished=DispatchSemaphore(value:0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason:"Beam volume level") { expired in
+            if !expired {_=finished.wait(timeout:.now()+6)}
+        }
+        Task {
+            defer {finished.signal()}
+            func last()->Bool {UserDefaults.standard.object(forKey:tapped) as? Date==tap}
+            try? await Task.sleep(nanoseconds:1_200_000_000)
+            guard last(),let level=await ProjectorVolume.read(address),last() else{return}
+            mark=VolumeMark(host:address,volume:String(level))
+            WidgetCenter.shared.reloadTimelines(ofKind:"BeamRoom")
+        }
     }
 }
 
@@ -68,6 +95,11 @@ private enum DirectMedia {
     }
 }
 
+private extension Snapshot {
+    // The level belongs to the − and + keys, which give way to the ten-second steps.
+    var showsVolume:Bool {!skips && (target != nil || projectorHost != nil)}
+    var volumeText:String? {showsVolume ? volumeLevel.map{"Громкость "+String($0.now)}:nil}
+}
 struct Entry:TimelineEntry {
     var date:Date
     let data:Snapshot
@@ -77,7 +109,8 @@ struct Provider:TimelineProvider {
     private func current()->Entry {
         let now=Date()
         let id=Snapshot.store.string(forKey:"lastRoom")
-        let row=Snapshot.selection(Snapshot.rooms,id:id,pinned:false) ?? .empty
+        var row=Snapshot.selection(Snapshot.rooms,id:id,pinned:false) ?? .empty
+        row.takeVolume(XiaomiVolumeIntent.mark)
         return Entry(date:now,data:row.fresh(at:now))
     }
     // A reply means that Beam is running and has newer data than any direct request.
@@ -111,6 +144,14 @@ struct Provider:TimelineProvider {
                     row=Entry(date:Date(),data:data)
                 } else {row=latest}
             }
+            if !tapped && !context.isPreview,row.data.showsVolume,let host=row.data.projectorHost,
+               let level=await ProjectorVolume.read(host) {
+                // A tap during the request knows better.
+                if !XiaomiVolumeIntent.recent {XiaomiVolumeIntent.mark=VolumeMark(host:host,volume:String(level))}
+                var data=row.data
+                data.takeVolume(XiaomiVolumeIntent.mark)
+                row=Entry(date:row.date,data:data)
+            }
             var entries=[row]
             if !tapped,let expiry=row.data.mediaExpiry,expiry>row.date,row.data.media != nil || row.data.playing != nil {
                 entries.append(Entry(date:expiry,data:row.data.fresh(at:expiry)))
@@ -131,17 +172,32 @@ private struct ArtTile:View {
     var color:Color
     let side:CGFloat
     @Environment(\.widgetRenderingMode) private var mode
+    @Environment(\.displayScale) private var scale
+    // iOS does not draw a Live Activity at all when one of its images is larger than its place.
+    private func fitted(_ data:Data)->UIImage? {
+        let scale=max(1,scale),pixels=Int((side*scale).rounded(.down))
+        guard let source=CGImageSourceCreateWithData(data as CFData,nil),
+              let cg=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,
+                  kCGImageSourceThumbnailMaxPixelSize:pixels] as CFDictionary),
+              let canvas=CGContext(data:nil,width:cg.width,height:cg.height,bitsPerComponent:8,bytesPerRow:0,
+                  space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return nil}
+        canvas.draw(cg,in:CGRect(x:0,y:0,width:cg.width,height:cg.height))
+        // A picture that could not be decoded draws nothing. The colored tile is better than a hole.
+        guard let bytes=canvas.data?.assumingMemoryBound(to:UInt8.self),
+              stride(from:3,to:canvas.bytesPerRow*cg.height,by:4).contains(where:{bytes[$0]>0}) else{return nil}
+        return canvas.makeImage().map{UIImage(cgImage:$0,scale:scale,orientation:.up)}
+    }
     private func picture(_ image:UIImage)->some View {
         let base=Image(uiImage:image).resizable()
         return Group {
             // Clear and tinted Home Screens would turn a picture into a white square.
-            if #available(iOSApplicationExtension 18.0,*) {base.widgetAccentedRenderingMode(.fullColor)} else {base}
+            if mode != .fullColor,#available(iOSApplicationExtension 18.0,*) {base.widgetAccentedRenderingMode(.fullColor)} else {base}
         }.scaledToFill()
     }
     var body:some View {
         let shape=RoundedRectangle(cornerRadius:side*0.22,style:.continuous)
         Group {
-            if let image=data.flatMap({UIImage(data:$0)}) {picture(image)}
+            if let image=data.flatMap(fitted) {picture(image)}
             else {
                 Image(systemName:symbol).font(.system(size:side*0.44,weight:.semibold)).foregroundStyle(.white)
                     .frame(width:side,height:side)
@@ -203,6 +259,9 @@ struct Dashboard:View {
             if s.media != nil {
                 progress
                 Spacer(minLength:6)
+            } else if !small,s.volumeText != nil {
+                level
+                Spacer(minLength:6)
             }
             controls
             if large && s.target != nil {
@@ -211,12 +270,24 @@ struct Dashboard:View {
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
     }
+    private var level:some View {
+        HStack(spacing:8) {
+            Label(s.volumeText ?? "",systemImage:"speaker.wave.2.fill").contentTransition(.numericText())
+            if let level=s.volumeLevel,let top=level.top {
+                ProgressView(value:Double(min(level.now,top)),total:Double(top))
+                    .progressViewStyle(.linear).labelsHidden().tint(.primary.opacity(0.8))
+            }
+        }.font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            .accessibilityElement(children:.ignore).accessibilityLabel(s.volumeText ?? "")
+    }
     private var compactHeader:some View {
         VStack(alignment:.leading,spacing:6) {
             HStack(spacing:8) {
                 art(34)
-                Text(s.device).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    .lineLimit(2).minimumScaleFactor(0.85)
+                VStack(alignment:.leading,spacing:1) {
+                    Text(s.device).font(.caption.weight(.medium)).lineLimit(s.volumeText==nil ? 2:1)
+                    if let text=s.volumeText {Text(text).font(.caption2.monospacedDigit()).lineLimit(1).contentTransition(.numericText())}
+                }.foregroundStyle(.secondary).minimumScaleFactor(0.8)
             }
             Text(headline).font(.subheadline.weight(.semibold)).lineLimit(s.media==nil ? 2:1)
                 .foregroundStyle(s.media==nil ? .secondary:.primary).privacySensitive()
@@ -226,9 +297,9 @@ struct Dashboard:View {
         HStack(spacing:12) {
             art(large ? 64:48)
             VStack(alignment:.leading,spacing:2) {
-                Text(s.name==s.device ? s.device:s.device+" · "+s.name)
+                Text([s.device,s.name==s.device ? nil:s.name,s.media==nil ? nil:s.volumeText?.lowercased()].compactMap{$0}.joined(separator:" · "))
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                Text(headline).font(.headline).lineLimit(large ? 2:1)
+                Text(headline).font(.headline).lineLimit(large ? 2:1).minimumScaleFactor(s.media==nil ? 0.75:1)
                     .foregroundStyle(s.media==nil ? .secondary:.primary).privacySensitive()
             }.frame(maxWidth:.infinity,alignment:.leading)
             if s.target != nil && s.canPlay {
@@ -325,14 +396,21 @@ struct Dashboard:View {
     }
     private func source(_ t:Tile)->some View {
         let kind=t.icon.flatMap(Kind.init(rawValue:))
+        let current=s.kind == .console ? kind == .console:t.id==s.target?.uuidString
+        // Four places are too narrow for a name next to the picture.
+        let tall=s.sources.count>3
+        let shape=RoundedRectangle(cornerRadius:tall ? 16:20,style:.continuous)
+        let layout=tall ? AnyLayout(VStackLayout(spacing:3)):AnyLayout(HStackLayout(spacing:6))
         return Button(intent:BeamRemoteAction(s,"source",t.id)) {
-            HStack(spacing:6) {
-                if s.sources.count<4,let kind {ArtTile(symbol:kind.symbol,color:kind.color,side:24)}
-                Text(t.name).font(.caption2.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+            layout {
+                if let kind {ArtTile(symbol:kind.symbol,color:kind.color,side:24)}
+                Text(tall ? kind?.shortName ?? t.name:t.name).font(.caption2.weight(.semibold))
+                    .lineLimit(tall ? 1:2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
             }
-            .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:40)
-            .background(.primary.opacity(0.07),in:Capsule()).contentShape(Capsule())
-        }
+            .padding(.horizontal,tall ? 4:8).frame(maxWidth:.infinity,minHeight:tall ? 50:40)
+            .background(.primary.opacity(current ? 0.18:0.07),in:shape).contentShape(shape)
+        }.accessibilityLabel(kind == .projector ? "Вернуться на проектор":t.name)
+            .accessibilityAddTraits(current ? .isSelected:[])
     }
     private func key(_ icon:String,tint:Bool=false)->some View {
         Image(systemName:icon).font(.system(size:16,weight:.semibold))

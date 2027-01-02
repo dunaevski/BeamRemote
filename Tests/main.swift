@@ -290,7 +290,41 @@ for query in ["'","A;B","$(id)","x\ny","100%s","Привет","a&b","x|y","x\0y"
 }
 precondition(!TVSearchRequest.script.contains("input keyevent"))
 precondition(!search.smartTubeCommand.service.contains("katniss"))
-precondition(ProjectorCommand.home.script(preferProjectivy:false)=="input keyevent 3 && echo BEAM_DONE")
+precondition(ProjectorCommand.home.script(preferProjectivy:false)==InputKey.fast+"input keyevent 3 && echo BEAM_DONE")
+// The key goes straight to the input service on SDK 23. Elsewhere, and when the service refuses, "input" runs.
+func keys(_ command:ProjectorCommand,sdk:Int=23,reply:String="00000000 00000001")->String {
+    shellReply("""
+    exec 3>&1 2>/dev/null
+    input(){ echo "STOCK $*"; }
+    command(){ shift; echo "STOCK $*"; }
+    getprop(){ echo \(sdk); }
+    service(){ echo "${13} ${15} ${17} ${23}" >&3; echo "Result: Parcel(\(reply)   '........')"; }
+
+    """+command.script(preferProjectivy:false),Data())
+}
+precondition(keys(.home)=="0 3 0 0\n1 3 0 0\nBEAM_DONE\n" && keys(.recent)=="0 3 0 0\n0 3 1 128\n1 3 0 0\nBEAM_DONE\n")
+precondition(keys(.home,sdk:34)=="STOCK keyevent 3\nBEAM_DONE\n")
+precondition(keys(.quickMenu,reply:"00000000 00000000").hasSuffix("1 82 0 0\nSTOCK keyevent --longpress 82\nBEAM_DONE\n"))
+func hdmiQuick(sdk:Int=23,result:Int=2,opens:Bool=true)->String {
+    shellReply("""
+    F=$(mktemp -u); trap 'rm -f "$F"' EXIT
+    sleep(){ :; }
+    getprop(){ echo \(sdk); }
+    service(){ [ "${38} ${42}" = "input 25" ] && \(opens ? "touch \"$F\"":":"); echo "Result: Parcel(00000000 0000000\(result)   '........')"; }
+    dumpsys(){ [ -f "$F" ] && echo 'mCurrentFocus=Window{u0 com.xiaomi.mitv.tvplayer/com.xiaomi.mitv.tvplayer.ExternalSourceActivity}'; }
+
+    """+ProjectorCommand.quickHDMI3,Data())
+}
+precondition(ProjectorCommand.quickHDMI3.utf8.count<1018)
+precondition(hdmiQuick(opens:false)=="" && hdmiQuick(sdk:34)=="" && hdmiQuick(result:8)=="")
+precondition(hdmiQuick()=="BEAM_DONE\n")
+let blob=Data((0..<150_001).map{UInt8($0 % 251)})
+for head in ["","head(){ echo 'head: not integer: c' >&2; return 1; }\n"] {
+    let save=head+"f=$(mktemp); trap 'rm -f \"$f\"' EXIT; "+ShellInput.save(blob.count,to:"\"$f\"")+" && cksum < \"$f\"; printf x"
+    let sum=shellReply("cksum",blob)
+    precondition(shellReply(save,blob)==sum+"x" && shellReply(save,blob.dropLast(7)) != sum+"x")
+}
+print("Direct projector keys, quick HDMI 3 and uploads without head OK")
 let smartURL=search.smartTubeURL
 precondition(smartURL.removingPercentEncoding=="youtube://search?query=Привет мир & 42")
 let smartMocks="""
@@ -471,6 +505,7 @@ func projectorMock(_ sessions:Int,_ works:Bool)->String {"""
     service(){ echo "KEY ${15}" >&2; \(works ? "[ ${15} = 127 ] && echo 2 > \"$F\"":":"); }
     dumpsys(){ for i in 1 \(sessions==2 ? "2":""); do echo "package=org.smarttube.stable"; echo "active=true"; echo "state=PlaybackState {state=$(cat "$F"), position=1}"; done; }
     input(){ echo INPUT; }
+    command(){ echo INPUT; }
 
     """}
 let quickPause=ProjectorCommand.playback.script(preferProjectivy:false)
@@ -650,6 +685,30 @@ precondition(same.art==playing.art && same.colors==[1] && other.art==nil && move
 precondition(playing.fresh(at:.distantFuture).art==nil)
 precondition(WidgetRelay.open(sealed,strangerKey)==nil && WidgetRelay.open(sealed.dropLast(),relayKey)==nil)
 precondition(sealed.range(of:Data((automaticWidget.media ?? "?").utf8))==nil)
+// The widget offers the projector only while another source is selected.
+let home4=Device(.projector),stick4=Device(.stick,input:1,receiver:home4.id),game4=Device(.console,input:2,receiver:home4.id)
+var room4=Room(name:"R",devices:[home4,stick4,game4],last:home4.id)
+precondition(room4.widgetSources(game:false).map(\.id)==[stick4.id,game4.id])
+precondition(room4.widgetSources(game:true).map(\.id)==[home4.id,stick4.id,game4.id])
+room4.last=stick4.id
+precondition(room4.widgetSources(game:false).map(\.id)==[home4.id,stick4.id,game4.id])
+precondition(Room(name:"Y",devices:[Device(.ya)]).widgetSources(game:false).isEmpty)
+// Saved apps keep their names and the owner's order and visibility.
+var shelved=Device(.stick);shelved.appOrder=["a.two","a.one"];shelved.hidden=["a.three"];shelved.recent=[Tile("raw","a.one")]
+let shelf4=WidgetShelf(tiles:[Tile("One","a.one"),Tile("Two","a.two"),Tile("Three","a.three")])
+precondition(shelf4.shown(shelved).map(\.name)==["Two","One"] && WidgetShelf().shown(shelved).isEmpty)
+// The widget changes the level at once and then trusts the newest report.
+var loud=automaticWidget
+loud.projectorHost="192.168.0.2";loud.volume="8";loud.volumeAt=Date(timeIntervalSince1970:100)
+precondition(loud.volumeStep(true)=="9" && loud.volumeStep(false)=="7")
+loud.takeVolume(VolumeMark(host:"192.168.0.2",volume:"9",stamp:Date(timeIntervalSince1970:99)))
+loud.takeVolume(VolumeMark(host:"192.168.0.3",volume:"9",stamp:Date(timeIntervalSince1970:101)))
+precondition(loud.volume=="8")
+loud.takeVolume(VolumeMark(host:"192.168.0.2",volume:"15/15",stamp:Date(timeIntervalSince1970:101)))
+precondition(loud.volumeStep(true)=="15/15" && loud.volumeStep(false)=="14/15" && loud.volumeLevel?.top==15)
+precondition(loud.fresh(at:Date(timeIntervalSince1970:3000)).volume=="15/15" && loud.fresh(at:Date(timeIntervalSince1970:4000)).volume==nil)
+loud.volume="0";precondition(loud.volumeStep(false)=="0")
+loud.volume="";precondition(loud.volumeStep(true)==nil && loud.volumeLevel==nil)
 // Side keys: presses count, putting the phone's level back does not.
 var keys=VolumeSteps(0.5)
 precondition(keys.change(0.5625)==true && keys.change(0.625)==true && keys.change(0.5)==nil)

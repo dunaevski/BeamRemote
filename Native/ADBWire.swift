@@ -32,6 +32,14 @@ enum ADBWire {
     }
 }
 
+// Receives exactly this many bytes, when nothing else follows on stdin. Android 6 has no
+// "head -c", and its dd counts short reads as whole blocks, so the rest is asked for again.
+enum ShellInput {
+    static func save(_ size:Int,to file:String)->String {
+        "{ head -c \(size) >\(file) 2>/dev/null || { o=;while z=$(wc -c <\(file));[ $z -lt \(size) ]&&[ \"$z\" != \"$o\" ];do o=$z;c=$(((\(size)-z)/65536));dd bs=65536 count=$((c?c:1)) 2>/dev/null >>\(file);done;[ $z -eq \(size) ];}; }"
+    }
+}
+
 struct StickCatalog {
     var components:[String:String]
     var names=[String:String]()
@@ -185,18 +193,44 @@ enum SessionKey {
     }
 }
 
+// The same for every other key: on SDK 23 hand the event to the input service directly.
+// If the service refuses it, the stock command runs as before. Checked on MiProjLAS2.
+enum InputKey {
+    static let fast="""
+    y=$(getprop ro.build.version.sdk);[ "$y" = 23 ] && input(){ for n;do :;done
+    e(){ read u r </proc/uptime;t=${u%.*}${u#*.}0;o=$(service call input 5 i32 1 i32 2 i32 -1 i32 257 i32 $1 i32 $n i32 $2 i32 0 i32 0 i32 $3 i64 $t i64 $t i32 0);}
+    e 0 0 0;[ "$2" = --longpress ]&&e 0 1 128;e 1 0 0
+    case "$o" in *' 00000001 '*);;*)command input "$@";;esac;}
+
+    """
+}
+
 enum ProjectorCommand {
     case recent, quickMenu, hdmi3, appSwitch, playback, mediaSession, home
+    // "am" starts Java as well. The activity service opens the HDMI 3 screen in a third of a second.
+    // Without BEAM_DONE the app runs the full script below.
+    static let quickHDMI3="""
+    shown(){ dumpsys window | grep mCurrentFocus= | grep -q 'com.xiaomi.mitv.tvplayer/.*ExternalSourceActivity'; }
+    [ "$(getprop ro.build.version.sdk)" = 23 ] || exit
+    if shown && dumpsys hdmi_control | grep -q 'mActivePortId[:=] *3'; then echo BEAM_DONE; exit; fi
+    p=com.xiaomi.mitv.tvplayer
+    service call activity 3 null s16 com.android.shell i32 -1 i32 0 i32 -1 i32 268435456 i32 -1 s16 $p s16 $p.ExternalSourceActivity i32 0 i32 0 i32 0 i32 0 i32 -2 i32 28 i32 1279544898 i32 1 s16 input i32 1 i32 25 i32 -1 null i32 -1 i32 0 i32 0 i32 0 i32 0 | grep -q 'Parcel(00000000 0000000[023] ' || exit
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 0.1; shown && { echo BEAM_DONE; exit; }; done
+    """
+    // The shell service of Android 6 takes 1024 bytes. Indentation is only for the reader.
+    private static func compact(_ text:String)->String {
+        text.components(separatedBy:"\n").map{$0.trimmingCharacters(in:.whitespaces)}.joined(separator:"\n")
+    }
     func script(preferProjectivy:Bool,playing:Bool?=nil)->String {
         switch self {
-        case .home:return "input keyevent 3 && echo BEAM_DONE"
+        case .home:return InputKey.fast+"input keyevent 3 && echo BEAM_DONE"
         case .playback:
             // SmartTube handles KEYCODE_MEDIA_PLAY_PAUSE in its player.
             // It reports 6 while buffering, both paused and playing, so the app says what it wants.
-            return """
-            \(SessionKey.send)
+            return Self.compact("""
+            \(InputKey.fast)\(SessionKey.send)
             s(){ l=$(dumpsys media_session | grep state=PlaybackState | head -1); l=${l%%,*}; echo ${l##*=}; }
-            if \(SessionKey.old) && [ "$(dumpsys media_session | grep -c active=true)" = 2 ]; then
+            if [ "$y" = 23 ] && [ "$(dumpsys media_session | grep -c active=true)" = 2 ]; then
               case "$(s)" in
                 6) k \(playing==true ? 126:127); echo BEAM_DONE; exit;;
                 3) k 127; w=2;;
@@ -212,11 +246,12 @@ enum ProjectorCommand {
             out=$(input dpad keyevent 85 2>&1)
             if [ $? = 0 ] && [ -z "$out" ]; then echo BEAM_DPAD; echo BEAM_DONE
             else input keyevent 85 && echo BEAM_DONE; fi
-            """
+            """)
         case .mediaSession:
             // Match the foreground package before considering background playback.
             // Keep the entire shell service below Android 6's 1024-byte limit.
-            return """
+            return Self.compact("""
+            \(SessionKey.old) && { \(SessionKey.send); media(){ k ${key:-85}; }; }
             state() {
               f=$(dumpsys window | grep mCurrentFocus=)
               f=${f%%/*}
@@ -244,15 +279,15 @@ enum ProjectorCommand {
                  [ $? = 0 ] && echo BEAM_DONE; exit ;;
             esac
             media dispatch "$action" >/dev/null 2>&1 || { input keyevent "$key" && echo BEAM_DONE; exit; }
-            sleep 0.4
+            sleep 0.3
             if [ "$(state)" = "$before" ]; then input keyevent "$key" || exit 1; fi
             echo BEAM_DONE
-            """
-        case .appSwitch:return "input keyevent 187 && echo BEAM_DONE"
+            """)
+        case .appSwitch:return InputKey.fast+"input keyevent 187 && echo BEAM_DONE"
         case .recent,.quickMenu:
             // MiProjLAS2 (SDK 23) rejects a source before --longpress and wastes a second on it.
             let key=self == .recent ? "3":"82"
-            return "input keyevent --longpress \(key) && echo BEAM_DONE"
+            return InputKey.fast+"input keyevent --longpress \(key) && echo BEAM_DONE"
         case .hdmi3:
             let xiaomi="am start -W -n com.xiaomi.mitv.tvplayer/.ExternalSourceActivity --ei input 25"
             let launcher="am start -W -n com.spocky.projengmenu/.ui.guidedActions.activities.input.SourceHDMI3Activity"
@@ -604,7 +639,7 @@ struct AndroidPlayback:Equatable {
         umask 077
         f="\(file)"
         trap 'rm -f "$f"' EXIT
-        dd bs=1 count=\(size) of="$f" 2>/dev/null && chmod 400 "$f"
+        \(ShellInput.save(size,to:"\"$f\"")) && chmod 400 "$f"
         if [ "$(wc -c < "$f")" -eq \(size) ] && dumpsys window | grep mCurrentFocus= | grep -q 'org[.]smarttube[.]stable/'; then
           CLASSPATH="$f" app_process /system/bin BeamCatalog panel 2>/dev/null
         fi

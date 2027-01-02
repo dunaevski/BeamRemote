@@ -117,6 +117,20 @@ final class ProjectorVolume:NSObject,URLSessionTaskDelegate,@unchecked Sendable 
             done(data != nil && (try? check(data!,response)) != nil)
         }.resume()
     }
+    // Runs on the same connection, so it sees the result of the keys sent before.
+    static func read(_ address:String)async->Int? {
+        guard let host=Snapshot.localHost(address),let url=URL(string:"http://"+host+":6095/controller?action=getvolume") else{return nil}
+        var request=URLRequest(url:url)
+        request.timeoutInterval=1
+        return (try? await session.data(for:request)).flatMap{level($0.0)}
+    }
+    static func level(_ data:Data?)->Int? {
+        let object=(try? JSONSerialization.jsonObject(with:data ?? Data())) as? [String:Any]
+        let values=object?["data"] as? [String:Any] ?? object
+        let number=values?["volume"] ?? values?["Volume"] ?? object?["data"]
+        let value=(number as? Int) ?? Int(number as? String ?? "")
+        return value.flatMap{(0...100).contains($0) ? $0:nil}
+    }
     private static func link(_ address:String,_ action:String)throws->URL {
         guard let host=Snapshot.localHost(address),action=="volumeup" || action=="volumedown",
               let url=URL(string:"http://"+host+":6095/controller?action=keyevent&keycode="+action)

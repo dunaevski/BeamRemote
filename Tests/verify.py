@@ -27,7 +27,7 @@ for target in targets:
         assert 'Assets.xcassets' in files
         assert 'Android/catalog/BeamCatalog.dex' in files
         dex=Path('Android/catalog/BeamCatalog.dex').read_bytes()
-        assert dex.startswith(b'dex\n') and len(dex)<65536 and b'BEAM_PANEL ' in dex
+        assert dex.startswith(b'dex\n') and len(dex)<65536 and b'BEAM_PANEL ' in dex and b'enabled_notification_listeners' in dex
 app,widget=[plistlib.loads(Path(p).read_bytes()) for p in ['Info.plist','Widgets/Info.plist']]
 for key in ['CFBundleVersion','CFBundleShortVersionString','BeamGroup']:assert app[key]==widget[key]
 alternates=['AppIconRing','AppIconRemote']

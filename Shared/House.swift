@@ -13,6 +13,15 @@ enum Kind:String,Codable,CaseIterable,Identifiable {
         case .console: return "Nintendo Switch"
         }
     }
+    var shortName:String {
+        switch self {
+        case .projector:return "Проектор"
+        case .stick:return "Стик"
+        case .console:return "Switch"
+        case .apple:return "Apple TV"
+        case .ya:return "Яндекс"
+        }
+    }
     var symbol:String {
         switch self {
         case .projector:return "videoprojector"
@@ -73,15 +82,7 @@ struct Device:Identifiable,Codable,Hashable {
         var moved=ids.makeIterator()
         appOrder=all.map{selected.contains($0) ? (moved.next() ?? $0):$0}
     }
-    func shortTitle(returning:Bool)->String {
-        switch kind {
-        case .projector:return returning ? "Назад":"Проектор"
-        case .stick:return "Стик"
-        case .console:return "Switch"
-        case .apple:return "Apple TV"
-        case .ya:return "Яндекс"
-        }
-    }
+    func shortTitle(returning:Bool)->String {kind == .projector && returning ? "Назад":kind.shortName}
     var recent:[Tile] = []
     var sections = ["Кнопки","Громкость","Входы","Приложения"]
     var disabled:Set<String> = []
@@ -92,6 +93,15 @@ struct Device:Identifiable,Codable,Hashable {
     }
     var helper:Bool { kind == .ya || kind == .stick }
 }
+// What the widget shows for a device before its remote has been opened again.
+struct WidgetShelf:Codable,Equatable {
+    var tiles=[Tile]()
+    var icons=[String:Data]()
+    func shown(_ device:Device)->[Tile] {
+        let known=Set(tiles.map(\.id))
+        return device.shown(device.orderedApps(tiles)).filter{known.contains($0.id)}
+    }
+}
 struct Room:Identifiable,Codable,Hashable {
     var id = UUID()
     var name:String
@@ -100,6 +110,17 @@ struct Room:Identifiable,Codable,Hashable {
     func projector(for device:Device)->Device? {
         let target=device.kind == .projector ? device.id:device.receiver
         return devices.first{$0.kind == .projector && $0.id==target}
+    }
+    var inputs:[Device] {
+        guard let active else{return []}
+        let receiver=active.kind == .projector ? active.id:active.receiver
+        guard let receiver else{return []}
+        return devices.filter{$0.receiver==receiver && $0.input>0}.sorted{$0.input<$1.input}
+    }
+    // The widget also offers the way back while another source is selected.
+    func widgetSources(game:Bool)->[Device] {
+        guard let active,game || active.kind != .projector,let owner=projector(for:active) else{return inputs}
+        return [owner]+inputs
     }
     func remote(for projector:Device,input:Int)->Device {
         guard input>0 else{return projector}
@@ -205,6 +226,13 @@ struct FacePosture {
     func resting(near:Bool)->Bool {down && (near || still>=17)}
 }
 
+// A level that the widget has set or read by itself, without the app.
+struct VolumeMark:Codable {
+    var host:String
+    var volume:String
+    var stamp=Date()
+}
+
 struct Snapshot:Codable {
     var id:UUID
     var name:String
@@ -224,6 +252,8 @@ struct Snapshot:Codable {
     func fresh(at date:Date)->Snapshot {
         var row=self
         if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil;row.playbackClock=nil;row.art=nil;row.colors=nil}
+        // Somebody may have used another remote since then.
+        if date.timeIntervalSince(volumeAt ?? .distantPast)>3600 {row.volume=nil}
         return row
     }
     var playing:Bool?
@@ -235,6 +265,24 @@ struct Snapshot:Codable {
     var art:Data?
     var colors:[Int]?
     var icons:[String:Data]?
+    // "8" or "8/15", and when the device reported it.
+    var volume:String?
+    var volumeAt:Date?
+    var volumeLevel:(now:Int,top:Int?)? {
+        let parts=(volume ?? "").split(separator:"/").map{Int($0.trimmingCharacters(in:.whitespaces))}
+        guard let first=parts.first,let now=first else{return nil}
+        return (now,parts.count>1 ? parts[1].flatMap{$0>0 ? $0:nil}:nil)
+    }
+    // The next level is shown at once. The device confirms it later.
+    func volumeStep(_ up:Bool)->String? {
+        guard let level=volumeLevel else{return nil}
+        let next=min(level.top ?? 100,max(0,level.now+(up ? 1:-1)))
+        return level.top.map{String(next)+"/"+String($0)} ?? String(next)
+    }
+    mutating func takeVolume(_ mark:VolumeMark?){
+        guard let mark,mark.host==projectorHost,mark.stamp>(volumeAt ?? .distantPast) else{return}
+        volume=mark.volume;volumeAt=mark.stamp
+    }
     mutating func keepArt(_ old:Snapshot?){
         guard media != nil,art==nil,let old,old.target==target,old.media==media else{return}
         art=old.art;colors=old.colors

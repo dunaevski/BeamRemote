@@ -162,6 +162,51 @@ public final class BeamCatalog {
             worker.quitSafely();
         }
     }
+    // Android 6 shows media sessions to notification listeners only. Join that list for
+    // a moment and put the previous value back. No service with this name exists.
+    private static final String LISTENERS="enabled_notification_listeners",READER="com.android.shell/com.android.shell.Beam";
+    private static boolean sessionTime(Context context) {
+        if(android.os.Build.VERSION.SDK_INT!=23)return false;
+        try {
+            String old=settings("get","secure",LISTENERS);
+            if(old.isEmpty())return false;
+            old=old.trim();
+            old=old.equals("null") ? "":old.replace(":"+READER,"");
+            try {
+                settings("put","secure",LISTENERS,old+":"+READER);
+                return smartTubeTime(context);
+            } finally {settings("put","secure",LISTENERS,old);}
+        } catch(Exception unavailable) {return false;}
+    }
+    // The stock command, run in this process. Starting it separately takes a second each time.
+    private static String settings(String... args)throws Exception {
+        java.io.PrintStream screen=System.out;
+        ByteArrayOutputStream reply=new ByteArrayOutputStream();
+        System.setOut(new java.io.PrintStream(reply,true));
+        try {
+            new dalvik.system.PathClassLoader("/system/framework/settings.jar",BeamCatalog.class.getClassLoader())
+                .loadClass("com.android.commands.settings.SettingsCmd").getMethod("main",String[].class).invoke(null,(Object)args);
+        } finally {System.setOut(screen);}
+        return reply.toString();
+    }
+    private static boolean smartTubeTime(Context context)throws Exception {
+        android.media.session.MediaSessionManager service=(android.media.session.MediaSessionManager)
+            context.createPackageContext("com.android.shell",0).getSystemService(Context.MEDIA_SESSION_SERVICE);
+        for(android.media.session.MediaController controller:service.getActiveSessions(android.content.ComponentName.unflattenFromString(READER))){
+            if(!"org.smarttube.stable".equals(controller.getPackageName()))continue;
+            android.media.session.PlaybackState state=controller.getPlaybackState();
+            android.media.MediaMetadata meta=controller.getMetadata();
+            if(state==null || meta==null || (state.getState()!=2 && state.getState()!=3))continue;
+            long total=meta.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)/1000,now=state.getPosition();
+            if(state.getState()==3)
+                now+=(long)((android.os.SystemClock.elapsedRealtime()-state.getLastPositionUpdateTime())*state.getPlaybackSpeed());
+            now/=1000;
+            if(total<=0 || now<0 || now>total)continue;
+            System.out.println(String.format(java.util.Locale.US,"BEAM_PANEL %d:%02d %d:%02d",now/60,now%60,total/60,total%60));
+            return true;
+        }
+        return false;
+    }
     private static Context system;
     private static void setClipboard(String text)throws Exception {
         Context shell=system.createPackageContext("com.android.shell",0);
@@ -194,11 +239,32 @@ public final class BeamCatalog {
                 int value=Integer.parseInt(args[1]);
                 if(args[0].equals("seek") && seek && value>=0 && value<=duration)controller.getTransportControls().seekTo(value);
                 else if(args[0].equals("rate") && rate && value>=50 && value<=200)controller.getTransportControls().setPlaybackSpeed(value/100f);
+                else if(args[0].equals("play")){
+                    if(value==0)controller.getTransportControls().pause();
+                    else controller.getTransportControls().play();
+                }
                 else return;
                 System.out.println("BEAM_DONE");
                 return;
             }
             System.out.println("BEAM_MEDIA "+state.getState()+" "+position+" "+duration+" "+speed+" "+encoded+" "+((seek?1:0)+(rate?2:0))+" "+controller.getPackageName());
+        }
+    }
+    // Starting Java takes over a second on a TV stick, a reply from a running process a few
+    // milliseconds. One request per line, until the app closes the connection.
+    private static void serve(Context context)throws Exception {
+        java.io.BufferedReader input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
+        System.out.println("BEAM_SERVE");
+        for(;;){
+            System.out.flush();
+            String line=input.readLine();
+            if(line==null)return;
+            String[] args=line.split(" ");
+            try {
+                playback(context,args);
+                if("youtube".equals(args[0]))panelTime(true);
+            } catch(Exception unavailable) {System.out.println("BEAM_UNAVAILABLE");}
+            System.out.println("BEAM_END");
         }
     }
     // ActivityThread.main prepares mainline services such as media sessions, systemMain does not.
@@ -213,8 +279,12 @@ public final class BeamCatalog {
         Context context=(Context)thread.getMethod("getSystemContext").invoke(runtime);
         system=context;
         if(args.length==1 && args[0].equals("panel")){
-            panelTime(false);
+            if(!sessionTime(context))panelTime(false);
             System.out.flush();
+            return;
+        }
+        if(args.length==1 && args[0].equals("serve")){
+            serve(context);
             return;
         }
         if((args.length==1 && (args[0].equals("media") || args[0].equals("youtube"))) || (args.length==3 && (args[0].equals("seek") || args[0].equals("rate")))){

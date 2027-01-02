@@ -1071,7 +1071,7 @@ struct Console:View {
     }
 }
 
-private enum AppThumbnail {
+enum AppThumbnail {
     static func side(_ data:Data)->Int {
         guard let source=CGImageSourceCreateWithData(data as CFData,nil),
               let info=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any] else{return 0}
@@ -1159,29 +1159,39 @@ struct AppArt:View {
             if shownID != subject {image=nil}
             fetchingID=request
             defer {if !Task.isCancelled && fetchingID==request {fetchingID=nil}}
-            var data:Data?
-            if device.kind == .apple {
-                data=await withCheckedContinuation{continuation in
-                    AppIconFetcher.fetchIconData(bundleID:tile.id,name:tile.name){continuation.resume(returning:$0)}
-                }
-            }else if device.id==imageSource.d.id,let icon=imageSource.appImages[tile.id] {
-                data=icon
-            }else if device.helper,!device.usesADB,let code=try? Vault.read(device.id.uuidString){
-                data=try? await BridgeClient.send(device.host,code,"icon",tile.id).icon
-            }else if device.kind == .projector,let icon=tile.icon,let u=URL(string:icon),
-                     validIP(device.host),u.scheme=="http",u.host==device.host,u.port==6095,
-                     u.path=="/request",u.query?.hasPrefix("action=getResource&")==true {
-                data=try? await URLSession.shared.data(from:u,delegate:Xiaomi.shared).0
-                if device.projectorADB,let data,AppThumbnail.side(data)<150 {imageSource.sharpenCovers()}
-            }
+            let data=await Self.data(device,tile,imageSource)
             if !Task.isCancelled,let data,data.count<2_000_000,let pic=AppThumbnail.thumbnail(data){Self.cache.setObject(pic,forKey:key);image=pic;shownID=subject}
-            // The widget cannot draw this art itself.
-            if !Task.isCancelled,image==nil,device.kind == .apple,let art=SystemAppArt(tile.id) {
-                let renderer=ImageRenderer(content:art.frame(width:60,height:60))
-                renderer.scale=2
-                if let pic=renderer.uiImage {imageSource.keepIcon(pic,tile.id,device.id)}
+            if !Task.isCancelled,image==nil,device.kind == .apple,let pic=Self.system(tile) {imageSource.keepIcon(pic,tile.id,device.id)}
+        }
+    }
+    @MainActor private static func data(_ device:Device,_ tile:Tile,_ home:Home)async->Data? {
+        if device.kind == .apple {
+            return await withCheckedContinuation{continuation in
+                AppIconFetcher.fetchIconData(bundleID:tile.id,name:tile.name){continuation.resume(returning:$0)}
             }
         }
+        if device.id==home.d.id,let icon=home.appImages[tile.id] {return icon}
+        if device.helper,!device.usesADB,let code=try? Vault.read(device.id.uuidString) {
+            return try? await BridgeClient.send(device.host,code,"icon",tile.id).icon
+        }
+        guard device.kind == .projector,let icon=tile.icon,let u=URL(string:icon),
+              validIP(device.host),u.scheme=="http",u.host==device.host,u.port==6095,
+              u.path=="/request",u.query?.hasPrefix("action=getResource&")==true else{return nil}
+        let data=try? await URLSession.shared.data(from:u,delegate:Xiaomi.shared).0
+        if device.projectorADB,let data,AppThumbnail.side(data)<150 {home.sharpenCovers()}
+        return data
+    }
+    // The widget cannot draw this art itself.
+    @MainActor private static func system(_ tile:Tile)->UIImage? {
+        guard let art=SystemAppArt(tile.id) else{return nil}
+        let renderer=ImageRenderer(content:art.frame(width:60,height:60))
+        renderer.scale=2
+        return renderer.uiImage
+    }
+    /// The same picture without a view, for a widget tap while Beam is in the background.
+    @MainActor static func picture(_ device:Device,_ tile:Tile,_ home:Home)async->UIImage? {
+        if let data=await Self.data(device,tile,home),data.count<2_000_000,let image=AppThumbnail.thumbnail(data) {return image}
+        return device.kind == .apple ? system(tile):nil
     }
 }
 
@@ -1310,13 +1320,20 @@ private struct RemoteKey<S:Shape,Content:View>:View {
     @State private var token:UUID?
     @State private var held=false
     @State private var task:Task<Void,Never>?
+    @State private var prepared:StickADB?
     @Environment(\.scenePhase) private var phase
     func finish(tap:Bool=false){
         task?.cancel()
         guard let id=token else{return}
         token=nil
+        let connection=prepared
+        prepared=nil
         if held {home.endHold(id)}
-        else if tap {home.press(key)}
+        else if tap && key=="home" && home.console==nil {home.press(key,prepared:connection)}
+        else {
+            connection?.cancel()
+            if tap {home.press(key)}
+        }
         held=false
     }
     var body:some View {
@@ -1333,22 +1350,22 @@ private struct RemoteKey<S:Shape,Content:View>:View {
                     token=id
                     task=Task { @MainActor in
                         let device=home.d
-                        var prepared:StickADB?
                         if device.projectorADB && (key=="home" || key=="menu") {
-                            try? await Task.sleep(nanoseconds:140_000_000)
+                            // Home always goes through ADB, so the connection starts with the touch.
+                            // A tap on Menu does not need it.
+                            if key=="menu" {try? await Task.sleep(nanoseconds:140_000_000)}
                             guard !Task.isCancelled,token==id else{return}
                             prepared=try? StickADB(device)
                             prepared?.prepareHold()
-                            try? await Task.sleep(nanoseconds:150_000_000)
+                            try? await Task.sleep(nanoseconds:key=="menu" ? 150_000_000:290_000_000)
                         } else {
                             try? await Task.sleep(nanoseconds:330_000_000)
                         }
-                        guard !Task.isCancelled,token==id,device.id==home.d.id else{
-                            prepared?.cancel()
-                            return
-                        }
+                        guard !Task.isCancelled,token==id,device.id==home.d.id else{return}
+                        let connection=prepared
+                        prepared=nil
                         held=true;Haptics.play(.hold)
-                        home.beginHold(key,id:id,prepared:prepared)
+                        home.beginHold(key,id:id,prepared:connection)
                     }
                 }
                 .onEnded{_ in finish(tap:true)})

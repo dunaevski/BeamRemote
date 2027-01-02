@@ -67,7 +67,7 @@ enum CoverColors {
 
 /// Small pictures for the widget and the mini player.
 @MainActor enum WidgetArt {
-    static func encode(_ image:UIImage,side:Int,quality:Double=0.7,cover:Bool=false)->Data? {
+    static func encode(_ image:UIImage,side:Int,quality:Double=0.7,cover:Bool=false,jpeg:Bool=false)->Data? {
         let size=image.size
         guard size.width>0,size.height>0 else{return nil}
         let box=CGRect(x:0,y:0,width:side,height:side)
@@ -77,16 +77,19 @@ enum CoverColors {
         }
         let fill=max(box.width/size.width,box.height/size.height),fit=min(box.width/size.width,box.height/size.height)
         let format=UIGraphicsImageRendererFormat()
-        format.scale=1;format.opaque=false
+        // A phone with a wide-color screen would otherwise use 16 bits per channel.
+        format.scale=1;format.opaque=false;format.preferredRange = .standard
         let wide = !cover && size.width>size.height*1.15
         // A wide TV banner keeps its logo: a blurred copy fills the corners, as in the app.
         let small=wide ? UIGraphicsImageRenderer(size:CGSize(width:6,height:6),format:format).image{_ in image.draw(in:CGRect(x:0,y:0,width:6,height:6))}:nil
         let square=UIGraphicsImageRenderer(size:box.size,format:format).image {context in
             context.cgContext.interpolationQuality = .high
+            // JPEG has no transparency, so an enlarged copy fills the rounded corners of an icon.
+            if jpeg {UIColor.darkGray.setFill();context.fill(box);image.draw(in:rect(fill*1.5))}
             if let small {small.draw(in:box);image.draw(in:rect(fit))} else {image.draw(in:rect(fill))}
         }
         guard let cg=square.cgImage else{return nil}
-        for type in ["public.heic","public.jpeg"] {
+        for type in jpeg ? ["public.jpeg"]:["public.heic","public.jpeg"] {
             let data=NSMutableData()
             guard let file=CGImageDestinationCreateWithData(data,type as CFString,1,nil) else{continue}
             CGImageDestinationAddImage(file,cg,[kCGImageDestinationLossyCompressionQuality:quality] as CFDictionary)
@@ -95,9 +98,10 @@ enum CoverColors {
         return nil
     }
     /// The sharpest copy that leaves room for the title in a Live Activity.
+    /// On a phone a tiny HEIC picture came out empty there, so this one is always JPEG.
     static func mini(_ image:UIImage,cover:Bool)->Data? {
-        for (side,quality) in [(144,0.6),(120,0.6),(120,0.4),(96,0.4),(72,0.4),(56,0.3)] {
-            if let data=encode(image,side:side,quality:quality,cover:cover),data.count<=1900 {return data}
+        for (side,quality) in [(144,0.5),(108,0.6),(108,0.45),(96,0.45),(84,0.4),(72,0.4),(60,0.35),(48,0.3)] {
+            if let data=encode(image,side:side,quality:quality,cover:cover,jpeg:true),data.count<=1900 {return data}
         }
         return nil
     }

@@ -309,7 +309,7 @@ final class StickADB {
         cd /sdcard/Download || exit 1
         f=\(name)
         trap 'rm -f "$f.part"' EXIT
-        [ ! -e "$f" ] && head -c \(size) > "$f.part" && [ "$(wc -c < "$f.part")" -eq \(size) ] && mv "$f.part" "$f" && echo BEAM_DONE
+        [ ! -e "$f" ] && \(ShellInput.save(size,to:"\"$f.part\"")) && [ "$(wc -c < "$f.part")" -eq \(size) ] && mv "$f.part" "$f" && echo BEAM_DONE
         """,upload:(url,size),progress:progress)
         guard ProjectorCommand.accepted(result) else{throw BeamError.message("Не удалось сохранить файл в Download.")}
         return name
@@ -323,7 +323,8 @@ final class StickADB {
         umask 077
         f=/data/local/tmp/beam-\(UUID().uuidString).dex
         trap 'rm -f "$f"' EXIT
-        dd bs=1 count=\(data.count) of="$f" 2>/dev/null && chmod 400 "$f" &&
+        trap 'exit 1' HUP PIPE TERM
+        \(ShellInput.save(data.count,to:"\"$f\"")) && chmod 400 "$f" &&
         CLASSPATH="$f" app_process /system/bin BeamCatalog \(rate ? "rate":"seek") \(value) \(name) 2>/dev/null
         """,input:data)
     }
@@ -380,7 +381,7 @@ final class StickADB {
                         progress?(Double(offset)/Double(total))
                     }
                     if offset<total {
-                        let end=min(total,offset+(file==nil ? 4096:sendLimit))
+                        let end=min(total,offset+(file==nil && projectorMode ? 4096:sendLimit))
                         let chunk:Data
                         if let file {
                             guard let bytes=try file.read(upToCount:end-offset),!bytes.isEmpty else{throw APKError.changed}
@@ -421,22 +422,109 @@ final class StickADB {
         }
     }
     #if !WIDGET
+    // Java needs over a second to start on a stick. One resident reader answers in milliseconds.
+    // Only for sticks: the projector serves a single network client and must stay free.
+    private var remoteStream:UInt32=0
+    private var pending=Data()
+    private var turn:Task<String,Error>?
+    private(set) var lastAsked=Date()
+    var isOpen:Bool {remoteStream>0 && !lock.withLock{stopped}}
+    func serve()async throws {
+        guard !projectorMode,let url=Bundle.main.url(forResource:"BeamCatalog",withExtension:"dex"),
+              let data=try? Data(contentsOf:url),data.count<65536 else{throw Self.invalid}
+        try await limited(9) {
+            try await self.open("beam.adb.serve")
+            // The same pass removes helpers left behind by connections that broke off.
+            let script="""
+            umask 077
+            f=/data/local/tmp/beam-\(UUID().uuidString).dex
+            trap 'rm -f "$f"' EXIT
+            trap 'exit 1' HUP PIPE TERM
+            find /data/local/tmp -maxdepth 1 -name 'beam-*-*-*-*-*.dex' -mmin +5 -exec rm -f {} + 2>/dev/null </dev/null
+            head -c \(data.count) > "$f" && chmod 400 "$f" || exit 1
+            CLASSPATH="$f" app_process /system/bin BeamCatalog serve 2>/dev/null
+            """
+            try await self.send("OPEN",1,0,Data(("exec:"+script+"\0").utf8))
+            var offset=0,stream:UInt32=0
+            while offset<data.count {
+                let (command,id,local,_)=try await self.receive()
+                guard command=="OKAY",local==1,id>0 else{throw Self.invalid}
+                stream=id
+                let chunk=data.subdata(in:offset..<min(data.count,offset+self.sendLimit))
+                try await self.send("WRTE",1,id,chunk)
+                offset+=chunk.count
+            }
+            self.remoteStream=stream
+            _=try await self.answer("BEAM_SERVE")
+        }
+    }
+    // Requests are short and run one at a time, in the order of the taps.
+    @MainActor func ask(_ line:String)async throws->String {
+        lastAsked=Date()
+        let previous=turn
+        let task=Task { [self] in
+            _=await previous?.result
+            guard isOpen else{throw Self.invalid}
+            return try await limited(3) {
+                try await self.send("WRTE",1,self.remoteStream,Data((line+"\n").utf8))
+                return try await self.answer("BEAM_END")
+            }
+        }
+        turn=task
+        return try await task.value
+    }
+    private func limited<T>(_ seconds:TimeInterval,_ work:()async throws->T)async throws->T {
+        let timer=DispatchWorkItem{[weak self] in self?.cancel()}
+        DispatchQueue.global().asyncAfter(deadline:.now()+seconds,execute:timer)
+        defer {timer.cancel()}
+        do {return try await work()} catch {cancel();throw error}
+    }
+    private func answer(_ marker:String)async throws->String {
+        let end=Data((marker+"\n").utf8)
+        while true {
+            if let found=pending.range(of:end) {
+                let reply=pending[..<found.lowerBound]
+                pending=Data(pending[found.upperBound...])
+                return String(decoding:reply,as:UTF8.self)
+            }
+            let (command,id,local,payload)=try await receive()
+            guard local==1 else{throw Self.invalid}
+            switch command {
+            case "OKAY":continue
+            case "WRTE":
+                guard pending.count+payload.count<262_144 else{throw Self.invalid}
+                pending.append(payload)
+                try await send("OKAY",1,id)
+            default:throw Self.invalid
+            }
+        }
+    }
+    // True only when the player with this very title has taken the command.
+    func order(_ command:String,_ value:Int,title:String)async throws->Bool {
+        let name=Data(title.utf8).base64EncodedString()
+        guard ["play","seek","rate"].contains(command),name.count<=560 else{return false}
+        return try await ask(command+" \(value) "+name).contains("BEAM_DONE")
+    }
+    func quickHDMI3()async throws->Bool {
+        guard projectorMode,!preferProjectivy else{return false}
+        return ProjectorCommand.accepted(try await execute(ProjectorCommand.quickHDMI3,inputTimeout:5))
+    }
     func shift(_ shift:SessionKey.Shift)async throws {
         let result=try await execute(shift.script,inputTimeout:shift.timeout)
         guard ProjectorCommand.accepted(result) else{throw BeamError.message("Плеер не принял перемотку. Откройте видео в SmartTube.")}
     }
-    func mediaKey(_ command:String)async throws {
+    func mediaKey(_ command:String,playing:Bool?=nil)async throws {
         let code:Int
         switch command {
         case "captions":code=175
         case "backward":code=89
         case "forward":code=90
-        case "play":code=85
+        case "play":code=playing.map{$0 ? 126:127} ?? 85
         default:throw Self.invalid
         }
         // Newer Android delivers the key to the session without starting Java.
-        let quick=command=="play" ? "[ \"$(getprop ro.build.version.sdk)\" -ge 31 ] && [ -z \"$(cmd media_session dispatch play-pause 2>&1)\" ] && echo BEAM_DONE && exit\n":""
-        let result=try await execute(quick+"input keyevent \(code) && echo BEAM_DONE",inputTimeout:5)
+        let quick=command=="play" ? "[ \"$(getprop ro.build.version.sdk)\" -ge 31 ] && [ -z \"$(cmd media_session dispatch \(playing.map{$0 ? "play":"pause"} ?? "play-pause") 2>&1)\" ] && echo BEAM_DONE && exit\n":""
+        let result=try await execute(quick+(projectorMode ? InputKey.fast:"")+"input keyevent \(code) && echo BEAM_DONE",inputTimeout:5)
         guard ProjectorCommand.accepted(result) else{throw Self.invalid}
     }
     func activeInput()async throws->Int? {
@@ -529,7 +617,8 @@ final class StickADB {
         let script="""
         umask 077
         trap 'rm -f \(file)' EXIT
-        dd bs=1 count=\(data.count) of=\(file) 2>/dev/null && chmod 400 \(file)
+        trap 'exit 1' HUP PIPE TERM
+        \(ShellInput.save(data.count,to:file)) && chmod 400 \(file)
         if [ "$(wc -c < \(file))" -eq \(data.count) ]; then
           mode=media
           if [ \(readPanel ? 1:0) = 1 ] && dumpsys window | grep mCurrentFocus= | grep -q 'com[.]google[.]android[.]youtube[.]tv/'; then mode=youtube; fi
@@ -611,7 +700,8 @@ final class StickADB {
             script="""
             umask 077
             trap 'rm -f \(file)' EXIT
-            dd bs=1 count=\(bytes.count) of=\(file) 2>/dev/null && chmod 400 \(file)
+            trap 'exit 1' HUP PIPE TERM
+            \(ShellInput.save(bytes.count,to:file)) && chmod 400 \(file)
             \(list)
             if [ "$(wc -c < \(file))" -eq \(bytes.count) ]; then
               CLASSPATH=\(file) app_process /system/bin BeamCatalog

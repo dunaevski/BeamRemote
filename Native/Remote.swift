@@ -39,11 +39,8 @@ final class Xiaomi: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func volume(_ host:String, done:@escaping (Int?) -> Void) {
         guard validIP(host),let url = URL(string:"http://\(host):6095/controller?action=getvolume") else { return }
         client.dataTask(with:url) { data,_,_ in
-            let obj = (try? JSONSerialization.jsonObject(with:data ?? Data())) as? [String:Any]
-            let values = obj?["data"] as? [String:Any] ?? obj
-            let number = values?["volume"] ?? values?["Volume"] ?? obj?["data"]
-            let value = (number as? Int) ?? Int(number as? String ?? "")
-            DispatchQueue.main.async { done(value.flatMap { (0...100).contains($0) ? $0 : nil }) }
+            let value = ProjectorVolume.level(data)
+            DispatchQueue.main.async { done(value) }
         }.resume()
     }
     func request(_ host:String,_ key:String,_ launch:Bool, done:@escaping (String,[Tile]?) -> Void) {

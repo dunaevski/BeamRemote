@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 out=$(mktemp -d)
+# A build takes 600 MB and is useless once the IPA is ready.
+# Xcode may still be writing there for a moment.
+trap 'rm -rf "$out" 2>/dev/null || { sleep 3; rm -rf "$out"; }' EXIT
 xcodebuild -project Beam.xcodeproj -scheme Beam -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$out/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 mkdir "$out/Payload"
 ditto "$out/build/Build/Products/Release-iphoneos/Beam.app" "$out/Payload/Beam.app"

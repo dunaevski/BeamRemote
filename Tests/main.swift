@@ -693,6 +693,37 @@ precondition(room4.widgetSources(game:true).map(\.id)==[home4.id,stick4.id,game4
 room4.last=stick4.id
 precondition(room4.widgetSources(game:false).map(\.id)==[home4.id,stick4.id,game4.id])
 precondition(Room(name:"Y",devices:[Device(.ya)]).widgetSources(game:false).isEmpty)
+// The icon menu starts with the projector, also while one of its inputs is selected.
+precondition(room4.switchable.map(\.id)==[home4.id,stick4.id,game4.id])
+precondition(Room(name:"Y",devices:[Device(.ya)]).switchable.isEmpty)
+// Untouched, Beam asks less often. Any use brings the fast polls back.
+let used=Date(timeIntervalSince1970:0)
+precondition(PollPace.current(used:used,now:used.addingTimeInterval(29),resting:false) == .live)
+precondition(PollPace.current(used:used,now:used.addingTimeInterval(31),resting:false) == .calm)
+precondition(PollPace.current(used:used,now:used,resting:true) == .resting)
+precondition(PollPace.live.playback(projector:false,playing:true)==1000 && PollPace.live.playback(projector:true,playing:true)==2000)
+for pace in [PollPace.live,.calm,.resting] {precondition(pace.playback(projector:false,playing:false)<20_000 && pace.seconds(5)>=5)}
+// Only a paired Apple TV on an input of the projector can switch it on.
+var tv4=Device(.apple,input:3,receiver:home4.id)
+room4.devices.append(tv4)
+precondition(room4.waker(for:home4)==nil)
+tv4.appleID="A";room4.devices[3]=tv4
+precondition(room4.waker(for:home4)?.id==tv4.id)
+// A projector that is off replaces any remote in the widget until it answers or has had time to start.
+var asleep=playing
+let pressed=Date(timeIntervalSince1970:1_000_000)
+asleep.takeAnswer(false,at:pressed)
+precondition(asleep.off==nil && asleep.shown(at:pressed).media==playing.media)
+asleep.wakeHost="192.168.0.20";asleep.wakeName="P"
+asleep.takeAnswer(false,at:pressed)
+precondition(asleep.shown(at:pressed).media==nil && asleep.shown(at:pressed).device=="P" && asleep.shown(at:pressed).kind == .projector)
+asleep.waking=pressed
+asleep.takeAnswer(false,at:pressed.addingTimeInterval(50))
+precondition(asleep.waking != nil && asleep.shown(at:pressed.addingTimeInterval(50)).status=="Включается…")
+var awake4=asleep;awake4.takeAnswer(true,at:pressed.addingTimeInterval(60))
+precondition(awake4.off==false && awake4.waking==nil && awake4.shown(at:pressed.addingTimeInterval(60)).media==playing.media)
+asleep.takeAnswer(false,at:pressed.addingTimeInterval(101))
+precondition(asleep.off==true && asleep.waking==nil)
 // Saved apps keep their names and the owner's order and visibility.
 var shelved=Device(.stick);shelved.appOrder=["a.two","a.one"];shelved.hidden=["a.three"];shelved.recent=[Tile("raw","a.one")]
 let shelf4=WidgetShelf(tiles:[Tile("One","a.one"),Tile("Two","a.two"),Tile("Three","a.three")])

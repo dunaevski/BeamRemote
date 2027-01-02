@@ -122,6 +122,15 @@ struct Room:Identifiable,Codable,Hashable {
         guard let active,game || active.kind != .projector,let owner=projector(for:active) else{return inputs}
         return [owner]+inputs
     }
+    // Waking this Apple TV switches the projector on through HDMI-CEC.
+    func waker(for projector:Device)->Device? {
+        devices.first{$0.receiver==projector.id && $0.input>0 && $0.kind == .apple && !$0.appleID.isEmpty}
+    }
+    // The projector first, then everything connected to it.
+    var switchable:[Device] {
+        guard let active,let owner=projector(for:active) ?? devices.first(where:{$0.kind == .projector}) else{return []}
+        return [owner]+devices.filter{$0.receiver==owner.id && $0.input>0}.sorted{$0.input<$1.input}
+    }
     func remote(for projector:Device,input:Int)->Device {
         guard input>0 else{return projector}
         return devices.first{$0.receiver==projector.id && $0.input==input} ?? projector
@@ -213,17 +222,45 @@ struct VolumeSteps {
 // A phone held above the face also points down, so it has to lie still first.
 struct FacePosture {
     private(set) var down=false
+    // A phone in the hand is never perfectly still.
+    private(set) var moving=false
     private var still=0
     private var last:(Double,Double,Double)?
     // Gravity along z is +1 when the screen faces the table. Samples arrive every 0.3 s.
     mutating func add(_ x:Double,_ y:Double,_ z:Double) {
         let moved=last.map{max(abs($0.0-x),abs($0.1-y),abs($0.2-z))} ?? 1
         last=(x,y,z)
-        still=moved<0.02 ? still+1:0
+        moving=moved>=0.02
+        still=moving ? 0:still+1
         down=down ? z>0.6:z>0.85 && still>=2
     }
     // Without a covered proximity sensor, as on iPad, wait about five seconds.
     func resting(near:Bool)->Bool {down && (near || still>=17)}
+}
+
+// How often Beam asks the devices. Nobody notices a slower poll while the phone lies untouched,
+// and the first touch or movement asks at once.
+enum PollPace {
+    case live,calm,resting
+    static let calmAfter:TimeInterval=30
+    static func current(used:Date,now:Date,resting:Bool)->PollPace {
+        resting ? .resting:now.timeIntervalSince(used)<calmAfter ? .live:.calm
+    }
+    // Milliseconds. The reader on the stick expects a question at least every 20 seconds.
+    func playback(projector:Bool,playing:Bool)->UInt64 {
+        switch self {
+        case .live:return projector ? 2000:1000
+        case .calm:return projector ? (playing ? 6000:10_000):4000
+        case .resting:return 15_000
+        }
+    }
+    func seconds(_ live:UInt64)->UInt64 {
+        switch self {
+        case .live:return live
+        case .calm:return live*2
+        case .resting:return max(30,live)
+        }
+    }
 }
 
 // A level that the widget has set or read by itself, without the app.
@@ -278,6 +315,29 @@ struct Snapshot:Codable {
         guard let level=volumeLevel else{return nil}
         let next=min(level.top ?? 100,max(0,level.now+(up ? 1:-1)))
         return level.top.map{String(next)+"/"+String($0)} ?? String(next)
+    }
+    // The projector that Beam can switch on, whether it is silent, and when it was asked to start.
+    var wakeHost:String?
+    var wakeName:String?
+    var off:Bool?
+    var waking:Date?
+    static let startTime:TimeInterval=100
+    func starting(at date:Date)->Bool {waking.map{(0..<Self.startTime).contains(date.timeIntervalSince($0))} ?? false}
+    // The widget asks the projector itself while the app is closed.
+    mutating func takeAnswer(_ alive:Bool,at date:Date){
+        guard wakeHost != nil else{return}
+        off = !alive
+        if alive || !starting(at:date) {waking=nil}
+    }
+    // Nothing plays on a projector that is off, whichever remote was used last.
+    func shown(at date:Date)->Snapshot {
+        guard wakeHost != nil,off==true || starting(at:date) else{return self}
+        var row=self
+        row.off=true
+        row.device=wakeName ?? Kind.projector.title;row.kind = .projector
+        row.status=starting(at:date) ? "Включается…":"Выключен или не в сети"
+        row.media=nil;row.playing=nil;row.playbackClock=nil;row.skip=nil;row.art=nil;row.colors=nil;row.volume=nil
+        return row
     }
     mutating func takeVolume(_ mark:VolumeMark?){
         guard let mark,mark.host==projectorHost,mark.stamp>(volumeAt ?? .distantPast) else{return}

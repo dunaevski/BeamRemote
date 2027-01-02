@@ -97,7 +97,7 @@ private enum DirectMedia {
 
 private extension Snapshot {
     // The level belongs to the − and + keys, which give way to the ten-second steps.
-    var showsVolume:Bool {!skips && (target != nil || projectorHost != nil)}
+    var showsVolume:Bool {off != true && !skips && (target != nil || projectorHost != nil)}
     var volumeText:String? {showsVolume ? volumeLevel.map{"Громкость "+String($0.now)}:nil}
 }
 struct Entry:TimelineEntry {
@@ -106,12 +106,23 @@ struct Entry:TimelineEntry {
 }
 struct Provider:TimelineProvider {
     func placeholder(in context:Context)->Entry{Entry(date:Date(),data:.empty)}
-    private func current()->Entry {
+    // Once the projector has had time to start, show its keys again and ask it.
+    private static func sleeping(_ row:Entry)->Timeline<Entry> {
+        guard row.data.starting(at:row.date),let end=row.data.waking?.addingTimeInterval(Snapshot.startTime) else{
+            return Timeline(entries:[row],policy:.after(row.date.addingTimeInterval(900)))
+        }
+        var awake=Snapshot.rooms.first{$0.id==row.data.id} ?? row.data
+        awake.off=nil;awake.waking=nil
+        awake.status="Проверяю проектор…"
+        return Timeline(entries:[row,Entry(date:end,data:awake.fresh(at:end))],policy:.after(end))
+    }
+    private func current(alive:Bool?=nil)->Entry {
         let now=Date()
         let id=Snapshot.store.string(forKey:"lastRoom")
         var row=Snapshot.selection(Snapshot.rooms,id:id,pinned:false) ?? .empty
         row.takeVolume(XiaomiVolumeIntent.mark)
-        return Entry(date:now,data:row.fresh(at:now))
+        if let alive {row.takeAnswer(alive,at:now)}
+        return Entry(date:now,data:row.fresh(at:now).shown(at:now))
     }
     // A reply means that Beam is running and has newer data than any direct request.
     private func receive()async->Bool {
@@ -135,6 +146,18 @@ struct Provider:TimelineProvider {
             let tapped=XiaomiVolumeIntent.recent
             let running=tapped ? false:await receive()
             var row=current()
+            // The running app knows it already. Otherwise a projector that is off gets its power key.
+            if !running && !tapped && !context.isPreview,let host=row.data.wakeHost {
+                let alive=await ProjectorVolume.answers(host)
+                row=current(alive:alive)
+                if !alive {
+                    completion(Self.sleeping(row))
+                    return
+                }
+            } else if row.data.off==true {
+                completion(Self.sleeping(row))
+                return
+            }
             let direct = !running && !tapped && !context.isPreview && Snapshot.shared != nil && row.data.projectorPort != nil
             if direct {
                 let data=await DirectMedia.update(row.data)
@@ -230,7 +253,7 @@ struct Dashboard:View {
             case .accessoryRectangular:
                 VStack(alignment:.leading,spacing:1) {
                     Label(s.device,systemImage:s.kind?.symbol ?? "av.remote.fill").font(.headline).lineLimit(1).widgetAccentable()
-                    Text(s.media ?? s.name).font(.caption).lineLimit(1).privacySensitive()
+                    Text(s.media ?? (s.off==true ? s.status:s.name)).font(.caption).lineLimit(1).privacySensitive()
                     progress
                 }.frame(maxWidth:.infinity,alignment:.leading)
             default:home
@@ -256,6 +279,17 @@ struct Dashboard:View {
         VStack(alignment:.leading,spacing:0) {
             if small {compactHeader} else {header}
             Spacer(minLength:6)
+            if s.off==true {wake} else {remote}
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+    }
+    // The only key that makes sense while the projector is off.
+    private var wake:some View {
+        let starting=s.waking != nil
+        return Toggle(isOn:starting,intent:BeamRemoteAction(s,"wake")){EmptyView()}
+            .toggleStyle(WakeToggle(small:small,large:large)).disabled(starting)
+    }
+    private var remote:some View {
+        VStack(alignment:.leading,spacing:0) {
             if s.media != nil {
                 progress
                 Spacer(minLength:6)
@@ -268,7 +302,7 @@ struct Dashboard:View {
                 Spacer(minLength:12)
                 extras
             }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        }
     }
     private var level:some View {
         HStack(spacing:8) {
@@ -302,7 +336,7 @@ struct Dashboard:View {
                 Text(headline).font(.headline).lineLimit(large ? 2:1).minimumScaleFactor(s.media==nil ? 0.75:1)
                     .foregroundStyle(s.media==nil ? .secondary:.primary).privacySensitive()
             }.frame(maxWidth:.infinity,alignment:.leading)
-            if s.target != nil && s.canPlay {
+            if s.target != nil && s.canPlay && s.off != true {
                 Button(intent:BeamRemoteAction(s,"refresh")) {
                     Image(systemName:"arrow.clockwise").font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary).frame(width:34,height:34)
@@ -436,6 +470,32 @@ private struct PlayToggle<Icon:View>:ToggleStyle {
     @ViewBuilder let icon:(Bool)->Icon
     func makeBody(configuration:Configuration)->some View {
         icon(configuration.isOn).accessibilityLabel(configuration.isOn ? "Пауза":"Продолжить")
+    }
+}
+private struct WakeToggle:ToggleStyle {
+    let small:Bool
+    let large:Bool
+    func makeBody(configuration:Configuration)->some View {
+        let starting=configuration.isOn
+        // iOS flips a toggle with the views it already has, so both texts are present.
+        let title=ZStack {
+            Text(small ? "Включить":"Включить проектор").opacity(starting ? 0:1)
+            Text("Включается…").opacity(starting ? 1:0)
+        }
+        Group {
+            if large {
+                VStack(spacing:14) {
+                    Image(systemName:"power").font(.system(size:42,weight:.medium)).frame(width:108,height:108)
+                        .background(.primary.opacity(0.07),in:Circle())
+                    title.font(.headline)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                Label{title}icon:{Image(systemName:"power")}.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(maxWidth:.infinity,minHeight:small ? 42:46)
+                    .background(.primary.opacity(0.1),in:Capsule())
+            }
+        }.contentShape(Rectangle()).opacity(starting ? 0.55:1)
+            .accessibilityLabel(starting ? "Проектор включается":"Включить проектор")
     }
 }
 struct RemoteWidget:Widget {

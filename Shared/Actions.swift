@@ -124,6 +124,16 @@ final class ProjectorVolume:NSObject,URLSessionTaskDelegate,@unchecked Sendable 
         request.timeoutInterval=1
         return (try? await session.data(for:request)).flatMap{level($0.0)}
     }
+    // Any HTTP reply proves that the projector is on. Wi-Fi may lose one request, so ask twice.
+    static func answers(_ address:String)async->Bool {
+        guard let host=Snapshot.localHost(address),let url=URL(string:"http://"+host+":6095/controller?action=getvolume") else{return false}
+        for limit in [1.0,2.0] {
+            var request=URLRequest(url:url)
+            request.timeoutInterval=limit
+            if let reply=try? await session.data(for:request),reply.1 is HTTPURLResponse {return true}
+        }
+        return false
+    }
     static func level(_ data:Data?)->Int? {
         let object=(try? JSONSerialization.jsonObject(with:data ?? Data())) as? [String:Any]
         let values=object?["data"] as? [String:Any] ?? object

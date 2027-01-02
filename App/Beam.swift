@@ -5,7 +5,66 @@ import CoreMotion
 import AVFAudio
 import MediaPlayer
 
+// Holding the icon on the Home Screen offers the projector and its inputs.
+@MainActor final class QuickActions:ObservableObject {
+    static let shared=QuickActions()
+    static let source="local.beam.source"
+    // Waits until the scene is active, because connecting again would cancel the switch.
+    @Published var pending:UUID?
+    // Becoming active reconnects, which would cancel the switch that has just begun.
+    var started=Date.distantPast
+    var busy:Bool {pending != nil || started.timeIntervalSinceNow > -3}
+    private static var last:[Device]?
+    func accept(_ item:UIApplicationShortcutItem)->Bool {
+        guard item.type==Self.source,let id=(item.userInfo?["device"] as? String).flatMap({UUID(uuidString:$0)}) else{return false}
+        pending=id
+        return true
+    }
+    static func update(_ room:Room) {
+        let devices=Array(room.switchable.prefix(4))
+        guard devices.map(\.id) != last?.map(\.id) || devices.map(\.name) != last?.map(\.name) || devices.map(\.input) != last?.map(\.input) else{return}
+        last=devices
+        UIApplication.shared.shortcutItems=devices.map{device in
+            UIApplicationShortcutItem(type:source,localizedTitle:device.name,
+                localizedSubtitle:device.kind == .projector ? "Вернуться на проектор":"HDMI "+String(device.input),
+                icon:UIApplicationShortcutIcon(systemImageName:device.kind.symbol),
+                userInfo:["device":device.id.uuidString as NSString])
+        }
+    }
+}
+final class BeamDelegate:NSObject,UIApplicationDelegate {
+    func application(_ application:UIApplication,configurationForConnecting session:UISceneSession,options:UIScene.ConnectionOptions)->UISceneConfiguration {
+        let configuration=UISceneConfiguration(name:nil,sessionRole:session.role)
+        configuration.delegateClass=BeamScene.self
+        return configuration
+    }
+}
+// Notices that Beam is in use, and leaves every touch to the views.
+final class TouchWatch:UIGestureRecognizer {
+    override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent) {
+        Home.shared.touched()
+        state = .failed
+    }
+}
+final class BeamScene:NSObject,UIWindowSceneDelegate {
+    func sceneDidBecomeActive(_ scene:UIScene) {
+        Home.shared.touched()
+        for window in (scene as? UIWindowScene)?.windows ?? [] where window.gestureRecognizers?.contains(where:{$0 is TouchWatch}) != true {
+            let watch=TouchWatch()
+            watch.cancelsTouchesInView=false;watch.delaysTouchesEnded=false
+            window.addGestureRecognizer(watch)
+        }
+    }
+    func scene(_ scene:UIScene,willConnectTo session:UISceneSession,options:UIScene.ConnectionOptions) {
+        if let item=options.shortcutItem {_=QuickActions.shared.accept(item)}
+    }
+    func windowScene(_ scene:UIWindowScene,performActionFor item:UIApplicationShortcutItem,completionHandler:@escaping(Bool)->Void) {
+        completionHandler(QuickActions.shared.accept(item))
+    }
+}
+
 @main struct BeamApp: App {
+    @UIApplicationDelegateAdaptor(BeamDelegate.self) private var delegate
     var body: some Scene {
         WindowGroup { Console() }.commands { RemoteCommands() }
     }
@@ -164,6 +223,8 @@ private struct RemoteSkeleton:View {
     private let motion=CMMotionManager()
     private var posture=FacePosture()
     private var running=false
+    // The screen faces the table, so nobody sees what the polls bring.
+    private(set) var resting=false
     func start() {
         guard !running else{return}
         running=true;posture=FacePosture();apply()
@@ -175,7 +236,7 @@ private struct RemoteSkeleton:View {
         }
     }
     func stop() {
-        running=false
+        running=false;resting=false
         motion.stopAccelerometerUpdates()
         UIDevice.current.isProximityMonitoringEnabled=false
         UIApplication.shared.isIdleTimerDisabled=false
@@ -183,11 +244,15 @@ private struct RemoteSkeleton:View {
     private func add(_ x:Double,_ y:Double,_ z:Double) {
         guard running else{return}
         posture.add(x,y,z);apply()
+        if posture.moving {Home.shared.touched()}
     }
     private func apply() {
         let device=UIDevice.current,app=UIApplication.shared
         if device.isProximityMonitoringEnabled != posture.down {device.isProximityMonitoringEnabled=posture.down}
-        let awake = !posture.resting(near:device.isProximityMonitoringEnabled && device.proximityState)
+        let down=posture.resting(near:device.isProximityMonitoringEnabled && device.proximityState)
+        if resting && !down {resting=false;Home.shared.touched()}
+        resting=down
+        let awake = !down
         if app.isIdleTimerDisabled != awake {app.isIdleTimerDisabled=awake}
     }
 }
@@ -396,6 +461,7 @@ struct Console:View {
     @Environment(\.scenePhase) private var phase
     @Namespace private var selection
     @ObservedObject private var panels=Panels.shared
+    @ObservedObject private var quick=QuickActions.shared
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var keyboardActive:Bool
@@ -546,6 +612,13 @@ struct Console:View {
             guard !Task.isCancelled else{return}
             await VolumeKeys.shared.start {up in Haptics.play(.key);home.press(up ? "volumeup":"volumedown")}
         }
+        .task(id:phase == .active ? quick.pending:nil) {
+            guard phase == .active,let id=quick.pending else{return}
+            quick.started=Date();quick.pending=nil
+            panels.close();home.showLibrary=false;home.closeInput()
+            if let device=home.dockDevices.first(where:{$0.id==id}) {home.activate(device)}
+            else if !home.ready {home.connect()}
+        }
         .task(id:idle) {
             if idle {await home.followProjector()}
         }
@@ -554,7 +627,8 @@ struct Console:View {
             if value == .active {ScreenRest.shared.start()}
             if value == .background {ScreenRest.shared.stop()}
             if value != .active {home.endHold()}
-            if value == .active && !panels.settings && !panels.general && !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}
+            if value == .background {quick.started = .distantPast}
+            if value == .active && !quick.busy && !panels.settings && !panels.general && !home.ready && home.wakeStatus.isEmpty && home.inputPanel==nil {home.connect()}
             if value == .background {home.leaveForeground()}
         }
         .onOpenURL { url in
@@ -572,12 +646,12 @@ struct Console:View {
             }
             if url.host=="projector",let host=Snapshot.localHost(url.lastPathComponent),
                let device=home.dockDevices.first(where:{$0.kind == .projector && $0.host==host}) {
-                panels.general=false;panels.settings=false;home.showLibrary=false;home.select(device.id)
+                panels.general=false;panels.settings=false;home.showLibrary=false;show(device.id)
                 return
             }
             guard url.host=="room",let id=UUID(uuidString:url.lastPathComponent),
                   let device=home.house.rooms.first(where:{$0.id==id})?.active else{return}
-            panels.general=false;panels.settings=false;home.showLibrary=false;home.select(device.id)
+            panels.general=false;panels.settings=false;home.showLibrary=false;show(device.id)
         }
         .onChange(of:home.d.host){_,_ in APKTransfer.shared.reset()}
         .onChange(of:home.d.adbPort){_,_ in APKTransfer.shared.reset()}
@@ -610,6 +684,10 @@ struct Console:View {
         .alert("Beam",isPresented:Binding(get:{!home.warning.isEmpty},set:{if !$0{home.warning=""}})){
             Button("Закрыть",role:.cancel){home.warning=""}
         } message:{Text(home.warning)}
+    }
+    // Selecting the same remote again would interrupt a projector that is being switched on.
+    private func show(_ id:UUID){
+        if home.d.id != id || home.wakeStatus.isEmpty {home.select(id)}
     }
     private var wakeButton:some View {
         Button {home.wakeProjector()} label:{

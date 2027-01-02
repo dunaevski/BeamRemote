@@ -225,12 +225,34 @@ import ItsytvCore
             }
         }
     }
+    private var lastUse=Date()
+    private var naps=[UUID:Task<Void,Never>]()
+    private var pace:PollPace {.current(used:lastUse,now:Date(),resting:ScreenRest.shared.resting)}
+    // A touch or a movement of the phone. Everything that was waiting longer asks now.
+    func touched(){
+        let slow=pace != .live
+        lastUse=Date()
+        if slow {naps.values.forEach{$0.cancel()}}
+    }
+    private func nap(_ milliseconds:UInt64)async {
+        let id=UUID()
+        let task=Task<Void,Never> {try? await Task.sleep(nanoseconds:milliseconds*1_000_000)}
+        naps[id]=task
+        await withTaskCancellationHandler {await task.value} onCancel:{task.cancel()}
+        naps[id]=nil
+    }
     @Published var sourceNotice=""
     private var wakeAfterSwitch:UUID?
     private var cecTask:Task<Void,Never>?
     private var manualSourceUntil=Date.distantPast
     // Starting takes up to a minute and a half. Until then silence is not an error.
     private var wakeUntil=Date.distantPast
+    // The widget shows the same start, also when the app is closed meanwhile.
+    private var wakingSince:Date?
+    private var wakeLease=UIBackgroundTaskIdentifier.invalid
+    private func endWakeLease(){
+        if wakeLease != .invalid {UIApplication.shared.endBackgroundTask(wakeLease);wakeLease = .invalid}
+    }
     @Published private(set) var checkingProjector=false
     var projectorWaiting:Bool {
         d.kind == .projector && consoleID==nil && (!wakeStatus.isEmpty || (!ready && !projectorOffline && (checkingProjector || loading)))
@@ -385,6 +407,11 @@ import ItsytvCore
             let work=item.kind == .projector ? returnToProjector(item):input(id)
             gatherWidgetIcons()
             await work?.value
+            return
+        }
+        if action=="wake" {
+            if room.active?.id != device.id {select(device.id)}
+            await widgetWake(device)
             return
         }
         if action=="refresh" {
@@ -838,7 +865,8 @@ import ItsytvCore
                 mediaClient=nil
                 return await refreshPlayback(device,token,readPanel:true)
             }
-            return device.projectorADB ? Self.projectorPoll:link != nil ? 1000:5000
+            if link==nil && !device.projectorADB {return 5000}
+            return pace.playback(projector:device.projectorADB,playing:item?.playing==true)
         } catch {
             // The link may have died with the Wi-Fi or during a long sleep. The next read opens a new one.
             if link != nil {
@@ -928,8 +956,9 @@ import ItsytvCore
             var delay:UInt64=100
             var micAttempts=device.projectorADB ? 3:0
             while !Task.isCancelled {
-                do {try await Task.sleep(nanoseconds:delay*1_000_000)} catch {return}
-                guard let self,token==self.epoch else{return}
+                guard let self else{return}
+                await self.nap(delay)
+                guard !Task.isCancelled,token==self.epoch else{return}
                 // ADB of a stick does not depend on the connection of the keys.
                 delay=self.ready || device.usesADB ? await self.refreshPlayback(device,token):250
                 if device.projectorADB && !self.ready {micAttempts=3}
@@ -983,6 +1012,14 @@ import ItsytvCore
                 s.projectorHost=Snapshot.localHost(device.host)
                 if game==nil && device.projectorADB {s.projectorPort=device.adbPort}
             }
+            if let p=r.projector(for:device),r.waker(for:p) != nil,let host=Snapshot.localHost(p.host) {
+                s.wakeHost=host;s.wakeName=p.name
+                if r.id==room.id,let wakingSince,!ready {s.off=true;s.waking=wakingSince}
+                else if r.id==room.id,projectorOffline {s.off=true}
+                else if r.id==room.id,ready {s.off=false}
+                // Until the projector has answered, the last known state is the best guess.
+                else if previous?.wakeHost==host {s.off=previous?.off;s.waking=r.id==room.id ? nil:previous?.waking}
+            }
             if r.id==room.id {
                 s.status=online ? widgetStatus:status
                 s.updated=Date()
@@ -1018,6 +1055,7 @@ import ItsytvCore
             return s
         }
         publish(list)
+        QuickActions.update(room)
         // Coalesce rapid volume changes so reloading the widget does not interrupt taps.
         if !online || volumeWorker==nil {
             WidgetFeed.reload()
@@ -1067,7 +1105,7 @@ import ItsytvCore
                     localFocus=port==0 ? p.id:nil
                 }
             }
-            do {try await Task.sleep(nanoseconds:5_000_000_000)} catch {return}
+            await nap(pace.seconds(5)*1000)
         }
     }
     func select(_ id:UUID){
@@ -1084,7 +1122,7 @@ import ItsytvCore
         widgetMedia?.cancel();widgetMedia=nil
         mediaTimer?.cancel();mediaTimer=nil;mediaClient?.cancel();mediaClient=nil;mediaDate=nil;projectorMediaStatus=nil;needsDuration=false;lastPanelRead = .distantPast
         closeLink()
-        cecTask?.cancel();cecTask=nil;wakeStatus="";projectorOffline=false;checkingProjector=false
+        cecTask?.cancel();cecTask=nil;wakeStatus="";wakingSince=nil;projectorOffline=false;checkingProjector=false
         closeInput();endHold();repeatPending=false
         sourceNotice="";wakeAfterSwitch=nil;switching=UUID()
         projectorClient?.cancel();projectorClient=nil
@@ -1167,9 +1205,11 @@ import ItsytvCore
             var misses=0,refused=0
             var delay:UInt64=1
             while !Task.isCancelled {
-                do {try await Task.sleep(nanoseconds:delay*1_000_000_000)} catch {return}
+                guard let self else{return}
+                await self.nap(delay*1000)
+                guard !Task.isCancelled else{return}
                 let responded=await Xiaomi.shared.responds(host)
-                guard let self,!Task.isCancelled,self.epoch==token else{return}
+                guard !Task.isCancelled,self.epoch==token else{return}
                 if responded {
                     misses=0
                     if self.projectorOffline {
@@ -1193,7 +1233,8 @@ import ItsytvCore
                     self.status="Проектор недоступен"
                     self.snapshot(false)
                 }
-                delay=responded ? (self.ready || !self.checkingProjector ? 8:1):(self.projectorOffline ? 3:1)
+                // Only the steady states may wait longer.
+                delay=responded ? (self.ready || !self.checkingProjector ? self.pace.seconds(8):1):(self.projectorOffline ? self.pace.seconds(3):1)
             }
         }
     }
@@ -1327,17 +1368,22 @@ import ItsytvCore
         }
     }
     var cecAppleTV:Device? {
-        guard d.kind == .projector else{return nil}
-        return sources.first{$0.kind == .apple && !$0.appleID.isEmpty}
+        d.kind == .projector ? room.waker(for:d):nil
     }
     func wakeProjector(){
         guard let apple=cecAppleTV,cecTask==nil else{return}
         let token=epoch
         wakeStatus="Подключаюсь к Apple TV…"
+        wakingSince=Date();snapshot()
         // A CEC wake is not a request to select an HDMI input. Keep the
         // projector selected, including in the widget and on next launch.
         cecTask=Task {
-            defer {if token==epoch {wakeStatus="";cecTask=nil}}
+            defer {
+                if token==epoch {
+                    wakeStatus="";cecTask=nil;wakingSince=nil
+                    snapshot(ready)
+                }
+            }
             guard await sendWake(to:apple),!Task.isCancelled,token==epoch else{return}
             wakeUntil=Date().addingTimeInterval(100)
             let start=Date()
@@ -1348,11 +1394,46 @@ import ItsytvCore
                 if !loading,validIP(d.host),await Xiaomi.shared.responds(d.host),token==epoch,!ready,!loading {project("list")}
                 try? await Task.sleep(nanoseconds:700_000_000)
             }
-            if !Task.isCancelled,token==epoch,!ready {
+            guard !Task.isCancelled,token==epoch,!ready else{return}
+            // iOS may have stopped Beam for most of this time, so the answer can be late.
+            if await Xiaomi.shared.responds(d.host) {
+                if token==epoch,!ready,!loading {project("list")}
+            } else if token==epoch {
                 checkingProjector=false;projectorOffline=true
                 warning="Проектор не ответил за полторы минуты. Проверьте питание и Wi-Fi."
             }
         }
+    }
+    // The widget gets its answer at once. The Apple TV is asked while iOS keeps Beam awake.
+    private func widgetWake(_ device:Device)async {
+        guard let p=room.projector(for:device),room.waker(for:p) != nil,validIP(p.host),cecTask==nil else{return}
+        if d.id != p.id || consoleID != nil {select(p.id)} else if timer==nil {connect()}
+        let token=epoch
+        // Opening Beam now must not reconnect.
+        wakeStatus="Проверяю проектор…"
+        wakingSince=Date();snapshot()
+        endWakeLease()
+        wakeLease=UIApplication.shared.beginBackgroundTask(withName:"Beam wake"){ [weak self] in
+            Task { @MainActor in self?.endWakeLease() }
+        }
+        let work=Task {
+            defer {endWakeLease()}
+            // Waking the Apple TV would take the picture from a projector that is already on.
+            if await Xiaomi.shared.responds(p.host) {
+                guard token==epoch else{return}
+                for _ in 0..<20 where !ready && token==epoch {try? await Task.sleep(nanoseconds:200_000_000)}
+                guard token==epoch else{return}
+                wakeStatus="";wakingSince=nil;projectorOffline=false
+                if var row=widgetData[room.id] {row.off=false;widgetData[room.id]=row}
+                snapshot(ready)
+                return
+            }
+            guard token==epoch else{return}
+            wakeProjector()
+            await cecTask?.value
+        }
+        if wakeLease == .invalid {await work.value}
+        await WidgetFeed.settled()
     }
     private func sendWake(to apple:Device)async->Bool {
         guard !Task.isCancelled else{return false}
@@ -1587,6 +1668,7 @@ import ItsytvCore
         }
     }
     func press(_ cmd:String,prepared:StickADB?=nil){
+        touched()
         if cmd=="enter" {lastKeyboardRequest = .distantPast}
         if ["back","home","menu"].contains(cmd) {
             keyboardProbe?.cancel()

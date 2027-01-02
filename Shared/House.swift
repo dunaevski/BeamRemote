@@ -223,13 +223,27 @@ struct Snapshot:Codable {
     var mediaExpiry:Date? {(mediaUpdated ?? updated).map{PlaybackClock.expiry(playbackClock,playing:playing==true,from:$0)}}
     func fresh(at date:Date)->Snapshot {
         var row=self
-        if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil;row.playbackClock=nil}
+        if mediaExpiry.map({date >= $0}) ?? true {row.media=nil;row.playing=nil;row.playbackClock=nil;row.art=nil;row.colors=nil}
         return row
     }
     var playing:Bool?
     // The player accepts ten-second steps.
     var skip:Bool?
     var skips:Bool {media != nil && skip==true}
+    var kind:Kind?
+    // Small pictures: the cover or the app that plays, and the icons of the shortcuts.
+    var art:Data?
+    var colors:[Int]?
+    var icons:[String:Data]?
+    mutating func keepArt(_ old:Snapshot?){
+        guard media != nil,art==nil,let old,old.target==target,old.media==media else{return}
+        art=old.art;colors=old.colors
+    }
+    var withoutPictures:Snapshot {
+        var row=self
+        row.art=nil;row.icons=nil
+        return row
+    }
     static let empty=Snapshot(id:UUID(),name:"Beam",device:"Пульт Beam",status:"",shortcuts:[],sources:[],canPlay:false)
     static func localHost(_ value:String?)->String? {
         guard let host=value?.trimmingCharacters(in:.whitespacesAndNewlines) else{return nil}

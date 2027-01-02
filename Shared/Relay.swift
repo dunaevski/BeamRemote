@@ -31,7 +31,14 @@ enum WidgetRelay {
                                       info:Data("Beam widget relay".utf8),outputByteCount:32)
     }
     static func seal(_ state:WidgetState,_ key:SymmetricKey)->Data? {
-        guard let data=try? JSONEncoder().encode(state) else{return nil}
+        guard var data=try? JSONEncoder().encode(state) else{return nil}
+        // The reader rejects a larger message, and the state matters more than the pictures.
+        if data.count>limit-1024 {
+            var light=state
+            light.rooms=state.rooms.map(\.withoutPictures)
+            guard let small=try? JSONEncoder().encode(light) else{return nil}
+            data=small
+        }
         return try? AES.GCM.seal(data,using:key).combined
     }
     static func open(_ data:Data,_ key:SymmetricKey)->WidgetState? {

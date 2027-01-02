@@ -55,6 +55,7 @@ private enum DirectMedia {
             }
             var result=row
             result.media=item?.title;result.playing=item?.playing
+            if result.media != row.media {result.art=nil;result.colors=nil}
             result.playbackClock=item?.clock
             if item==nil {result.status="Ничего не воспроизводится"}
             result.updated=Date()
@@ -118,16 +119,45 @@ struct Provider:TimelineProvider {
         }
     }
 }
+private extension Color {
+    init(_ rgb:Int,dim:Double=1) {
+        self.init(red:Double(rgb>>16 & 255)/255*dim,green:Double(rgb>>8 & 255)/255*dim,blue:Double(rgb & 255)/255*dim)
+    }
+}
+/// The cover or the app that plays. Without a picture the device gets its colored tile.
+private struct ArtTile:View {
+    var data:Data?=nil
+    var symbol:String
+    var color:Color
+    let side:CGFloat
+    @Environment(\.widgetRenderingMode) private var mode
+    private func picture(_ image:UIImage)->some View {
+        let base=Image(uiImage:image).resizable()
+        return Group {
+            // Clear and tinted Home Screens would turn a picture into a white square.
+            if #available(iOSApplicationExtension 18.0,*) {base.widgetAccentedRenderingMode(.fullColor)} else {base}
+        }.scaledToFill()
+    }
+    var body:some View {
+        let shape=RoundedRectangle(cornerRadius:side*0.22,style:.continuous)
+        Group {
+            if let image=data.flatMap({UIImage(data:$0)}) {picture(image)}
+            else {
+                Image(systemName:symbol).font(.system(size:side*0.44,weight:.semibold)).foregroundStyle(.white)
+                    .frame(width:side,height:side)
+                    .background(mode == .fullColor ? AnyShapeStyle(color.gradient):AnyShapeStyle(.white.opacity(0.18)),in:shape)
+            }
+        }.frame(width:side,height:side).clipShape(shape)
+            .overlay{shape.strokeBorder(.white.opacity(0.14),lineWidth:0.5)}
+            .accessibilityHidden(true)
+    }
+}
 struct Dashboard:View {
     @Environment(\.widgetFamily) var family
     let s:Snapshot
     private var small:Bool {family == .systemSmall}
+    private var large:Bool {family == .systemLarge}
     private var connected:Bool {s.target != nil || s.projectorHost != nil}
-    private var art:String {
-        if s.device.localizedCaseInsensitiveContains("apple") {return "appletv.fill"}
-        if s.projectorHost != nil {return "videoprojector.fill"}
-        return s.canPlay || s.target==nil ? "tv.fill":"gamecontroller.fill"
-    }
     private var headline:String {
         if let media=s.media {return media}
         if s.updated==nil {return "Откройте Beam и выберите пульт"}
@@ -143,7 +173,7 @@ struct Dashboard:View {
                 }.accessibilityElement(children:.ignore).accessibilityLabel("Пульт "+s.device)
             case .accessoryRectangular:
                 VStack(alignment:.leading,spacing:1) {
-                    Label(s.device,systemImage:"av.remote.fill").font(.headline).lineLimit(1).widgetAccentable()
+                    Label(s.device,systemImage:s.kind?.symbol ?? "av.remote.fill").font(.headline).lineLimit(1).widgetAccentable()
                     Text(s.media ?? s.name).font(.caption).lineLimit(1).privacySensitive()
                     progress
                 }.frame(maxWidth:.infinity,alignment:.leading)
@@ -151,42 +181,61 @@ struct Dashboard:View {
             }
         }
         .widgetURL(s.target==nil ? URL(string:"beamremote://remote"):s.url())
-        .containerBackground(for:.widget){Color(uiColor:.secondarySystemGroupedBackground)}
+        .containerBackground(for:.widget){backdrop}
+    }
+    // The colors of the cover, as on the remote itself.
+    private var backdrop:some View {
+        ZStack {
+            Color(uiColor:.secondarySystemGroupedBackground)
+            if s.media != nil,let colors=s.colors,let first=colors.first,let last=colors.last {
+                LinearGradient(colors:[Color(first).opacity(0.42),Color(last).opacity(0.28)],startPoint:.topLeading,endPoint:.bottomTrailing)
+            }
+        }
+    }
+    private func art(_ side:CGFloat)->some View {
+        ArtTile(data:s.media==nil ? nil:s.art,symbol:s.kind?.symbol ?? "av.remote.fill",color:s.kind?.color ?? .accentColor,side:side)
+            .privacySensitive(s.media != nil && s.art != nil)
     }
     private var home:some View {
         VStack(alignment:.leading,spacing:0) {
-            header
+            if small {compactHeader} else {header}
             Spacer(minLength:6)
             if s.media != nil {
                 progress
                 Spacer(minLength:6)
             }
             controls
-            if family == .systemLarge && s.target != nil {
-                Spacer(minLength:10)
+            if large && s.target != nil {
+                Spacer(minLength:12)
                 extras
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
     }
-    private var header:some View {
-        HStack(alignment:.top,spacing:10) {
-            if !small {
-                Image(systemName:art).font(.system(size:19,weight:.medium)).foregroundStyle(Color.accentColor)
-                    .frame(width:42,height:42)
-                    .background(Color.accentColor.opacity(0.14),in:RoundedRectangle(cornerRadius:10,style:.continuous))
-                    .widgetAccentable().accessibilityHidden(true)
+    private var compactHeader:some View {
+        VStack(alignment:.leading,spacing:6) {
+            HStack(spacing:8) {
+                art(34)
+                Text(s.device).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .lineLimit(2).minimumScaleFactor(0.85)
             }
+            Text(headline).font(.subheadline.weight(.semibold)).lineLimit(s.media==nil ? 2:1)
+                .foregroundStyle(s.media==nil ? .secondary:.primary).privacySensitive()
+        }
+    }
+    private var header:some View {
+        HStack(spacing:12) {
+            art(large ? 64:48)
             VStack(alignment:.leading,spacing:2) {
-                Text(small || s.name==s.device ? s.device:s.device+" · "+s.name)
+                Text(s.name==s.device ? s.device:s.device+" · "+s.name)
                     .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                Text(headline).font(small ? .subheadline.weight(.semibold):.headline)
-                    .lineLimit(small || family == .systemLarge ? 2:1)
+                Text(headline).font(.headline).lineLimit(large ? 2:1)
                     .foregroundStyle(s.media==nil ? .secondary:.primary).privacySensitive()
             }.frame(maxWidth:.infinity,alignment:.leading)
-            if !small && s.target != nil && s.canPlay {
+            if s.target != nil && s.canPlay {
                 Button(intent:BeamRemoteAction(s,"refresh")) {
-                    Image(systemName:"arrow.clockwise").font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary).frame(width:34,height:34).contentShape(Rectangle())
+                    Image(systemName:"arrow.clockwise").font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary).frame(width:34,height:34)
+                        .background(.primary.opacity(0.07),in:Circle()).contentShape(Circle())
                 }.buttonStyle(.plain).accessibilityLabel("Обновить название и время")
             }
         }
@@ -210,7 +259,7 @@ struct Dashboard:View {
                     Group {
                         if running {ProgressView(timerInterval:interval,countsDown:false)}
                         else {ProgressView(value:min(position,total),total:total)}
-                    }.progressViewStyle(.linear).labelsHidden()
+                    }.progressViewStyle(.linear).labelsHidden().tint(.primary.opacity(0.8))
                     if !small && family != .accessoryRectangular {
                         Text(PlaybackClock.format(total)).frame(width:width,alignment:.trailing)
                     }
@@ -229,7 +278,7 @@ struct Dashboard:View {
             HStack(spacing:small ? 6:8) {
                 if !small {
                     Link(destination:s.target==nil ? URL(string:"beamremote://remote")!:s.url()) {
-                        key("av.remote.fill",tint:true)
+                        key("av.remote.fill")
                     }.accessibilityLabel("Открыть пульт Beam")
                 }
                 if s.skips {quick("backward","gobackward.10","Назад на 10 секунд")}
@@ -244,43 +293,63 @@ struct Dashboard:View {
         }
     }
     @ViewBuilder private var extras:some View {
-        VStack(spacing:8) {
-            if !s.sources.isEmpty {
-                HStack(spacing:8) {
-                    ForEach(s.sources){t in tile(t,"source")}
-                }
-            }
-            if (s.shortcuts ?? []).isEmpty {
+        let apps=(s.shortcuts ?? []).prefix(4)
+        VStack(spacing:14) {
+            if apps.isEmpty {
                 if s.canPlay {Text("Откройте список приложений в Beam").font(.footnote).foregroundStyle(.secondary)}
             } else {
-                LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible())],spacing:8) {
-                    ForEach((s.shortcuts ?? []).prefix(4)){t in tile(t,"launch")}
+                HStack(alignment:.top,spacing:8) {
+                    ForEach(apps) {t in
+                        Button(intent:BeamRemoteAction(s,"launch",t.id)) {
+                            VStack(spacing:5) {
+                                ArtTile(data:s.icons?[t.id],symbol:"play.square.stack.fill",color:placeholder(t.id),side:52)
+                                Text(t.name).font(.caption2).lineLimit(1).foregroundStyle(.secondary)
+                            }.frame(maxWidth:.infinity).contentShape(Rectangle())
+                        }.accessibilityLabel(t.name)
+                    }
+                    // A short row keeps the same spacing as a full one.
+                    ForEach(0..<(4-apps.count),id:\.self) {_ in Color.clear.frame(maxWidth:.infinity,maxHeight:1)}
+                }
+            }
+            if !s.sources.isEmpty {
+                HStack(spacing:8) {
+                    ForEach(s.sources){source($0)}
                 }
             }
         }.buttonStyle(.plain)
     }
-    private func tile(_ t:Tile,_ action:String)->some View {
-        Button(intent:BeamRemoteAction(s,action,t.id)) {
-            Text(t.name).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:40)
-                .background(.quaternary.opacity(0.6),in:RoundedRectangle(cornerRadius:12,style:.continuous))
+    // The same placeholder color as in the app.
+    private func placeholder(_ id:String)->Color {
+        let colors:[Color]=[.blue,.orange,.teal,.indigo,.green,.pink,.purple,.red]
+        return colors[id.utf8.reduce(0){($0 &* 31 &+ Int($1)) % colors.count}]
+    }
+    private func source(_ t:Tile)->some View {
+        let kind=t.icon.flatMap(Kind.init(rawValue:))
+        return Button(intent:BeamRemoteAction(s,"source",t.id)) {
+            HStack(spacing:6) {
+                if s.sources.count<4,let kind {ArtTile(symbol:kind.symbol,color:kind.color,side:24)}
+                Text(t.name).font(.caption2.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+            }
+            .padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:40)
+            .background(.primary.opacity(0.07),in:Capsule()).contentShape(Capsule())
         }
     }
     private func key(_ icon:String,tint:Bool=false)->some View {
         Image(systemName:icon).font(.system(size:16,weight:.semibold))
-            .foregroundStyle(tint ? Color.accentColor:Color.primary)
+            .contentTransition(.symbolEffect(.replace))
             .frame(maxWidth:.infinity,minHeight:38)
-            .background(tint ? AnyShapeStyle(Color.accentColor.opacity(0.14)):AnyShapeStyle(.quaternary.opacity(0.6)),in:Capsule())
+            .background(.primary.opacity(tint ? 0.16:0.07),in:Capsule())
+            .overlay{Capsule().strokeBorder(.white.opacity(0.12),lineWidth:0.5)}
             .contentShape(Capsule())
     }
     @ViewBuilder func quick(_ cmd:String,_ icon:String,_ label:String)->some View {
         if cmd=="play",let playing=s.playing {
             Toggle(isOn:playing,intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){EmptyView()}
-                .toggleStyle(PlayToggle{key($0 ? "pause.fill":"play.fill")})
+                .toggleStyle(PlayToggle{key($0 ? "pause.fill":"play.fill",tint:true)})
         } else if s.projectorHost != nil && (cmd=="volumeup" || cmd=="volumedown") {
             Button(intent:XiaomiVolumeIntent(s,cmd=="volumeup")){key(icon)}.accessibilityLabel(label)
         } else {
-            Button(intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){key(icon)}.accessibilityLabel(label)
+            Button(intent:BeamRemoteAction(s,cmd,s.target==nil ? s.projectorHost ?? "none":"none")){key(icon,tint:cmd=="play")}.accessibilityLabel(label)
         }
     }
 }
@@ -352,19 +421,21 @@ private struct PlayerPanel:View {
     private var apple:Bool {context.attributes.apple}
     private var tens:Bool {apple || state.skip==true}
 
-    var source:some View {
-        Image(systemName:apple ? "appletv.fill":"play.rectangle.fill")
-            .font(.system(size:20,weight:.medium))
-            .foregroundStyle(.white)
-            .frame(width:40,height:38)
-            .accessibilityLabel(context.attributes.deviceName)
+    private var kind:Kind {context.attributes.kind ?? (apple ? .apple:.stick)}
+    func art(_ side:CGFloat)->some View {
+        ArtTile(data:state.art,symbol:kind.symbol,color:kind.color,side:side).privacySensitive(state.art != nil)
+    }
+    /// A bright color of the cover for small marks on black.
+    var accent:Color {state.colors?.first.map{Color($0)} ?? .white}
+    var background:Color {
+        state.colors?.first.map{Color($0,dim:0.3).opacity(0.82)} ?? .black.opacity(0.6)
     }
     var close:some View {
         Button(intent:PlayerAction(context.attributes,"close")) {
             Image(systemName:"xmark")
-                .font(.system(size:13,weight:.bold))
-                .frame(width:27,height:27)
-                .background(.white.opacity(0.14),in:Circle())
+                .font(.system(size:12,weight:.bold))
+                .frame(width:28,height:28)
+                .background(.white.opacity(0.16),in:Circle())
                 .frame(width:44,height:38)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(.white).accessibilityLabel("Закрыть мини-плеер")
@@ -375,9 +446,13 @@ private struct PlayerPanel:View {
             .lineLimit(1).truncationMode(.tail).privacySensitive()
     }
     private func symbol(_ command:String,_ icon:String)->some View {
-        Image(systemName:icon)
-            .font(.system(size:command=="play" ? 29:(apple ? 23:20),weight:.semibold))
-            .frame(maxWidth:56,minHeight:44)
+        let play=command=="play"
+        return Image(systemName:icon)
+            .font(.system(size:play ? 23:(tens ? 22:19),weight:.semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width:play ? 42:nil,height:play ? 42:nil)
+            .background(.white.opacity(play ? 0.18:0),in:Circle())
+            .frame(maxWidth:.infinity,minHeight:44)
             .foregroundStyle(command.hasPrefix("volume") ? Color.white.opacity(0.7):Color.white)
             .contentShape(Rectangle())
     }
@@ -438,6 +513,13 @@ private struct PlayerPanel:View {
         }
     }
 
+    private var heading:some View {
+        VStack(alignment:.leading,spacing:2) {
+            Text(context.attributes.deviceName)
+                .font(.caption).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+            title
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
     var island:some View {
         VStack(spacing:4) {
             title
@@ -448,15 +530,10 @@ private struct PlayerPanel:View {
         .padding(.horizontal,12).padding(.bottom,3)
     }
     var body:some View {
-        VStack(spacing:6) {
-            HStack(spacing:10) {
-                source.background(.white.opacity(0.10),in:RoundedRectangle(cornerRadius:10))
-                VStack(alignment:.leading,spacing:2) {
-                    Text(context.attributes.deviceName)
-                        .font(.caption).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
-                    title
-                }
-                Spacer(minLength:0)
+        VStack(spacing:8) {
+            HStack(spacing:12) {
+                art(48)
+                heading
                 close
             }
             timeline
@@ -468,14 +545,15 @@ private struct PlayerPanel:View {
 struct BeamPlayerWidget:Widget {
     var body:some WidgetConfiguration {
         ActivityConfiguration(for:BeamPlayer.self) { context in
-            PlayerPanel(context:context).padding(.horizontal,16).padding(.vertical,10)
-                .activityBackgroundTint(Color(white:0.07))
+            let panel=PlayerPanel(context:context)
+            panel.padding(.horizontal,16).padding(.vertical,12)
+                .activityBackgroundTint(panel.background)
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(URL(string:"beamremote://remote"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    PlayerPanel(context:context).source
+                    PlayerPanel(context:context).art(36).padding(.leading,6).padding(.top,4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     PlayerPanel(context:context).close
@@ -484,12 +562,12 @@ struct BeamPlayerWidget:Widget {
                     PlayerPanel(context:context).island
                 }
             } compactLeading: {
-                Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill").foregroundStyle(.white)
+                PlayerPanel(context:context).art(24)
             } compactTrailing: {
                 Image(systemName:context.isStale ? "av.remote.fill":(context.state.playing ? "waveform":"pause.fill"))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(PlayerPanel(context:context).accent)
             } minimal: {
-                Image(systemName:context.attributes.apple ? "appletv.fill":"play.rectangle.fill").foregroundStyle(.white)
+                PlayerPanel(context:context).art(22)
             }.widgetURL(URL(string:"beamremote://remote"))
         }
     }

@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -60,6 +61,52 @@ enum CoverColors {
             var h:CGFloat=0,s:CGFloat=0,v:CGFloat=0
             UIColor(red:bin.r/bin.weight,green:bin.g/bin.weight,blue:bin.b/bin.weight,alpha:1).getHue(&h,saturation:&s,brightness:&v,alpha:nil)
             return Color(hue:h,saturation:min(0.85,max(0.45,s)),brightness:max(0.6,v))
+        }
+    }
+}
+
+/// Small pictures for the widget and the mini player.
+@MainActor enum WidgetArt {
+    static func encode(_ image:UIImage,side:Int,quality:Double=0.7,cover:Bool=false)->Data? {
+        let size=image.size
+        guard size.width>0,size.height>0 else{return nil}
+        let box=CGRect(x:0,y:0,width:side,height:side)
+        func rect(_ scale:CGFloat)->CGRect {
+            let w=size.width*scale,h=size.height*scale
+            return CGRect(x:(box.width-w)/2,y:(box.height-h)/2,width:w,height:h)
+        }
+        let fill=max(box.width/size.width,box.height/size.height),fit=min(box.width/size.width,box.height/size.height)
+        let format=UIGraphicsImageRendererFormat()
+        format.scale=1;format.opaque=false
+        let wide = !cover && size.width>size.height*1.15
+        // A wide TV banner keeps its logo: a blurred copy fills the corners, as in the app.
+        let small=wide ? UIGraphicsImageRenderer(size:CGSize(width:6,height:6),format:format).image{_ in image.draw(in:CGRect(x:0,y:0,width:6,height:6))}:nil
+        let square=UIGraphicsImageRenderer(size:box.size,format:format).image {context in
+            context.cgContext.interpolationQuality = .high
+            if let small {small.draw(in:box);image.draw(in:rect(fit))} else {image.draw(in:rect(fill))}
+        }
+        guard let cg=square.cgImage else{return nil}
+        for type in ["public.heic","public.jpeg"] {
+            let data=NSMutableData()
+            guard let file=CGImageDestinationCreateWithData(data,type as CFString,1,nil) else{continue}
+            CGImageDestinationAddImage(file,cg,[kCGImageDestinationLossyCompressionQuality:quality] as CFDictionary)
+            if CGImageDestinationFinalize(file) {return data as Data}
+        }
+        return nil
+    }
+    /// The sharpest copy that leaves room for the title in a Live Activity.
+    static func mini(_ image:UIImage,cover:Bool)->Data? {
+        for (side,quality) in [(144,0.6),(120,0.6),(120,0.4),(96,0.4),(72,0.4),(56,0.3)] {
+            if let data=encode(image,side:side,quality:quality,cover:cover),data.count<=1900 {return data}
+        }
+        return nil
+    }
+    static func colors(_ image:UIImage)->[Int] {
+        CoverColors.pick(image).map {color in
+            var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0
+            UIColor(color).getRed(&r,green:&g,blue:&b,alpha:nil)
+            func byte(_ value:CGFloat)->Int {Int((min(1,max(0,value))*255).rounded())}
+            return byte(r)<<16 | byte(g)<<8 | byte(b)
         }
     }
 }
@@ -253,17 +300,6 @@ struct TileLabelStyle:LabelStyle {
 }
 extension LabelStyle where Self==TileLabelStyle {
     static func tile(_ color:Color)->TileLabelStyle {TileLabelStyle(color:color)}
-}
-extension Kind {
-    var color:Color {
-        switch self {
-        case .projector:return .indigo
-        case .stick:return .orange
-        case .apple:return Color(uiColor:.darkGray)
-        case .ya:return .red
-        case .console:return .pink
-        }
-    }
 }
 /// The top of a device window.
 struct DeviceHeader:View {

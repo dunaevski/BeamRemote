@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import WidgetKit
 import AppIntents
 import ActivityKit
@@ -135,11 +136,31 @@ struct BeamPlayer:ActivityAttributes {
         let playing:Bool
         let clock:PlaybackClock?
         var skip:Bool?=nil
+        var art:Data?=nil
+        var colors:[Int]?=nil
+    }
+    // ActivityKit refuses more than 4 KB for the attributes and the state together.
+    func fits(_ state:ContentState)->Bool {
+        let parts=[try? JSONEncoder().encode(self),try? JSONEncoder().encode(state)]
+        return parts.reduce(0){$0+($1?.count ?? 4096)}<3800
     }
     let session:UUID
     let deviceID:UUID
     let deviceName:String
     let apple:Bool
+    var kind:Kind?=nil
+}
+
+extension Kind {
+    var color:Color {
+        switch self {
+        case .projector:return .indigo
+        case .stick:return .orange
+        case .apple:return Color(uiColor:.darkGray)
+        case .ya:return .red
+        case .console:return .pink
+        }
+    }
 }
 
 struct PlayerAction:LiveActivityIntent {

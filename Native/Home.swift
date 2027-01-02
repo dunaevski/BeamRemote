@@ -36,12 +36,51 @@ import ItsytvCore
     // The app that plays may differ from the one on screen.
     @Published private(set) var playerApp:String?
     @Published private(set) var artwork:UIImage?
-    @Published var playerIcon:UIImage?
+    @Published var playerIcon:UIImage? {didSet{if playerIcon != nil && playerIcon !== oldValue {pictureChanged()}}}
     private var artworkData:Data?
     private func setArtwork(_ data:Data?){
         guard data != artworkData else{return}
         artworkData=data
         artwork=data.flatMap{$0.count<4_000_000 ? UIImage(data:$0):nil}
+        if artwork != nil {pictureChanged()}
+    }
+    // Pictures the main screen has already loaded, reused by the widget and the mini player.
+    private var tileImages=[String:UIImage]()
+    private var tileArt=[String:(image:UIImage,data:Data)]()
+    private var tileOwner:UUID?
+    private var playerArt:(image:UIImage,glow:Bool,art:Data?,mini:Data?,colors:[Int]?)?
+    private var pictureTask:Task<Void,Never>?
+    func keepIcon(_ image:UIImage,_ id:String,_ device:UUID){
+        guard device==d.id else{return}
+        if tileOwner != device {tileOwner=device;tileImages=[:];tileArt=[:]}
+        guard tileImages[id] !== image else{return}
+        tileImages[id]=image
+        if visibleTiles.prefix(4).contains(where:{$0.id==id}) || playerTile?.id==id {pictureChanged()}
+    }
+    // Several icons usually arrive together, so send them once.
+    private func pictureChanged(){
+        guard pictureTask==nil else{return}
+        pictureTask=Task {
+            try? await Task.sleep(nanoseconds:700_000_000)
+            pictureTask=nil
+            guard ready else{return}
+            snapshot(true)
+            if playerSession != nil {await syncPlayer()}
+        }
+    }
+    private func iconData(_ id:String)->Data? {
+        guard tileOwner==d.id,let image=tileImages[id] else{return nil}
+        if let old=tileArt[id],old.image===image {return old.data}
+        guard let data=WidgetArt.encode(image,side:156) else{return nil}
+        tileArt[id]=(image,data)
+        return data
+    }
+    private func updatePlayerArt(){
+        let icon=playerTile.flatMap{tile in tileOwner==d.id ? tileImages[tile.id]:nil}
+        guard media != nil,let image=artwork ?? playerIcon ?? icon else{playerArt=nil;return}
+        let glow=UserDefaults.standard.object(forKey:CoverColors.setting) as? Bool ?? true
+        if let playerArt,playerArt.image===image,playerArt.glow==glow {return}
+        playerArt=(image,glow,WidgetArt.encode(image,side:216,cover:image===artwork),WidgetArt.mini(image,cover:image===artwork),glow ? WidgetArt.colors(image):[])
     }
     var playerTile:Tile? {
         guard let id=playerApp ?? activePackage else{return apps.first{$0.name==current}}
@@ -697,6 +736,7 @@ import ItsytvCore
     private var widgetReload:Task<Void,Never>?
     func snapshot(_ online:Bool=false){
         let prefs=Snapshot.shared ?? .standard
+        updatePlayerArt()
         let list=house.rooms.compactMap { r -> Snapshot? in
             guard let device=r.active else{return nil}
             let previous=widgetData[r.id]
@@ -706,7 +746,12 @@ import ItsytvCore
             }
             let game=r.id==room.id ? console:nil
             if game != nil {shortcuts=[]}
-            var s=Snapshot(id:r.id,name:r.name,device:game?.name ?? device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString)},canPlay:game==nil,target:device.id)
+            var s=Snapshot(id:r.id,name:r.name,device:game?.name ?? device.name,status:"Нет данных",shortcuts:shortcuts,sources:Self.inputs(r).map{Tile($0.name,$0.id.uuidString,$0.kind.rawValue)},canPlay:game==nil,target:device.id)
+            s.kind=game?.kind ?? device.kind
+            let known=previous?.target==device.id ? previous?.icons:nil
+            s.icons=Dictionary((shortcuts ?? []).compactMap{tile in
+                ((device.id==d.id ? iconData(tile.id):nil) ?? known?[tile.id]).map{(tile.id,$0)}
+            },uniquingKeysWith:{first,_ in first})
             if device.kind == .projector {
                 s.projectorHost=Snapshot.localHost(device.host)
                 if game==nil && device.projectorADB {s.projectorPort=device.adbPort}
@@ -724,6 +769,7 @@ import ItsytvCore
                         if let projectorMediaStatus {s.status=projectorMediaStatus}
                     }
                     s.mediaUpdated=device.kind == .apple ? s.updated:mediaDate
+                    if media != nil {s.art=playerArt?.art;s.colors=playerArt?.colors}
                 } else if game==nil && !projectorOffline,let old=previous,old.target==device.id,old.projectorHost==s.projectorHost {
                     // Reconnecting must not erase the title from the widget.
                     s.media=old.media;s.playing=old.playing
@@ -734,6 +780,8 @@ import ItsytvCore
                 s.media=old.media;s.playing=old.playing
                 s.mediaUpdated=old.mediaUpdated;s.playbackClock=old.playbackClock;s.skip=old.skip
             }
+            // The picture may load after the title, or be known from the last launch.
+            s.keepArt(previous)
             widgetData[r.id]=s
             return s
         }
@@ -1582,6 +1630,15 @@ extension Home {
     private func playerContent(_ state:BeamPlayer.ContentState)->ActivityContent<BeamPlayer.ContentState> {
         ActivityContent(state:state,staleDate:PlaybackClock.expiry(state.clock,playing:state.playing,from:Date()))
     }
+    private func playerState(_ playing:Bool,_ attributes:BeamPlayer,_ old:BeamPlayer.ContentState?=nil)->BeamPlayer.ContentState {
+        updatePlayerArt()
+        var state=BeamPlayer.ContentState(title:playerTitle,playing:playing,clock:playbackClock,skip:canSkip)
+        let last=old?.title==state.title ? old:nil
+        state.art=playerArt?.mini ?? last?.art
+        state.colors=playerArt?.colors ?? last?.colors
+        if !attributes.fits(state) {state.art=nil}
+        return state
+    }
     private var playerTitle:String {String((media ?? "Воспроизведение").prefix(160))}
     private func startPlayerIfNeeded(){
         guard playerSession==nil,ready,consoleID==nil,
@@ -1590,8 +1647,8 @@ extension Home {
                                     enabled:automaticPlayer,foreground:UIApplication.shared.applicationState == .active),
               ActivityAuthorizationInfo().areActivitiesEnabled else{return}
         autostart=PlayerAutostart()
-        let attributes=BeamPlayer(session:UUID(),deviceID:d.id,deviceName:d.name,apple:d.kind == .apple)
-        let state=BeamPlayer.ContentState(title:playerTitle,playing:true,clock:playbackClock,skip:canSkip)
+        let attributes=BeamPlayer(session:UUID(),deviceID:d.id,deviceName:d.name,apple:d.kind == .apple,kind:d.kind)
+        let state=playerState(true,attributes)
         do {
             let activity=try Activity.request(attributes:attributes,content:playerContent(state),pushType:nil)
             observePlayer(activity)
@@ -1615,11 +1672,11 @@ extension Home {
         playerMissingSince=nil
         guard let activity=player else{startPlayerIfNeeded();return}
         guard activity.attributes.deviceID==d.id,consoleID==nil else{closePlayer();return}
-        let state=BeamPlayer.ContentState(title:playerTitle,playing:playing,clock:playbackClock,skip:canSkip)
         let old=activity.content.state
+        let state=playerState(playing,activity.attributes,old)
         let now=Date()
         let delta=abs((state.clock?.position(at:now) ?? -1)-(old.clock?.position(at:now) ?? -1))
-        if force || state.title != old.title || state.skip != old.skip || state.playing != old.playing || state.clock?.rate != old.clock?.rate ||
+        if force || state.title != old.title || state.art != old.art || state.colors != old.colors || state.skip != old.skip || state.playing != old.playing || state.clock?.rate != old.clock?.rate ||
             state.clock?.duration != old.clock?.duration || delta>2 || (activity.content.staleDate?.timeIntervalSinceNow ?? 0)<45 || activity.activityState == .stale {
             await activity.update(playerContent(state))
         }

@@ -1149,7 +1149,7 @@ struct AppArt:View {
                     .background(placeholderColor.gradient,in:RoundedRectangle(cornerRadius:width*0.22,style:.continuous))
             }
         }.frame(width:width,height:width).contentShape(Rectangle())
-        .onChange(of:image,initial:true){_,image in if let image {loaded?(image)}}
+        .onChange(of:image,initial:true){_,image in if let image {loaded?(image);imageSource.keepIcon(image,tile.id,device.id)}}
         .task(id:imageID){
             let request=imageID
             let key=request as NSString
@@ -1175,6 +1175,12 @@ struct AppArt:View {
                 if device.projectorADB,let data,AppThumbnail.side(data)<150 {imageSource.sharpenCovers()}
             }
             if !Task.isCancelled,let data,data.count<2_000_000,let pic=AppThumbnail.thumbnail(data){Self.cache.setObject(pic,forKey:key);image=pic;shownID=subject}
+            // The widget cannot draw this art itself.
+            if !Task.isCancelled,image==nil,device.kind == .apple,let art=SystemAppArt(tile.id) {
+                let renderer=ImageRenderer(content:art.frame(width:60,height:60))
+                renderer.scale=2
+                if let pic=renderer.uiImage {imageSource.keepIcon(pic,tile.id,device.id)}
+            }
         }
     }
 }

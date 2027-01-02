@@ -629,6 +629,25 @@ let strangerKey=WidgetRelay.key(URL(fileURLWithPath:"/var/containers/Bundle/Appl
 let relayed=WidgetState(rooms:[automaticWidget],room:automaticWidget.id.uuidString)
 let sealed=WidgetRelay.seal(relayed,relayKey)!
 precondition(WidgetRelay.open(sealed,extensionKey)?.rooms.first?.media==automaticWidget.media)
+// Pictures travel with the state, but never make it too large for the reader.
+var pictured=automaticWidget
+pictured.kind = .projector;pictured.art=Data(repeating:7,count:9_000);pictured.icons=["app":Data(repeating:9,count:4_000)]
+let small=WidgetRelay.open(WidgetRelay.seal(WidgetState(rooms:[pictured],room:""),relayKey)!,extensionKey)?.rooms.first
+precondition(small?.art==pictured.art && small?.icons==pictured.icons && small?.kind == .projector)
+pictured.art=Data(repeating:7,count:WidgetRelay.limit)
+let heavy=WidgetRelay.seal(WidgetState(rooms:[pictured],room:""),relayKey)!
+let trimmed=WidgetRelay.open(heavy,extensionKey)?.rooms.first
+precondition(heavy.count<WidgetRelay.limit && trimmed?.art==nil && trimmed?.icons==nil && trimmed?.media==pictured.media)
+// A cover stays with its own video and its own device only.
+var playing=pictured
+playing.media="A";playing.art=Data([1]);playing.colors=[1]
+var next=playing
+next.art=nil;next.colors=nil
+var same=next;same.keepArt(playing)
+var other=next;other.media="B";other.keepArt(playing)
+var moved=next;moved.target=UUID();moved.keepArt(playing)
+precondition(same.art==playing.art && same.colors==[1] && other.art==nil && moved.art==nil)
+precondition(playing.fresh(at:.distantFuture).art==nil)
 precondition(WidgetRelay.open(sealed,strangerKey)==nil && WidgetRelay.open(sealed.dropLast(),relayKey)==nil)
 precondition(sealed.range(of:Data((automaticWidget.media ?? "?").utf8))==nil)
 // Side keys: presses count, putting the phone's level back does not.
